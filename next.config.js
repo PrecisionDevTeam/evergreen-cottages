@@ -40,4 +40,19 @@ module.exports = {
   async headers() {
     return [{ source: "/(.*)", headers: securityHeaders }];
   },
+  // Stay with Precision build (NEXT_PUBLIC_SITE_ID=precision): pages that only
+  // make sense for Evergreen Cottages send guests to the Evergreen site.
+  async redirects() {
+    if ((process.env.NEXT_PUBLIC_SITE_ID || "").trim().toLowerCase() !== "precision") return [];
+    const evergreen = "https://www.evergreencottagespensacola.com";
+    const evergreenOnly = [
+      "/services", "/shop", "/gift-cards", "/about", "/faq", "/gallery",
+      "/stay/:path*", "/extend/:path*",
+    ];
+    return evergreenOnly.map((source) => ({
+      source,
+      destination: `${evergreen}${source}`,
+      permanent: false,
+    }));
+  },
 };

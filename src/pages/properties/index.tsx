@@ -2,11 +2,15 @@ import { useState, useMemo, useCallback, useEffect } from "react";
 import { useRouter } from "next/router";
 import Layout from "../../components/Layout";
 import PropertyCard from "../../components/PropertyCard";
-import { getPropertiesWithOverrides, getRecentBookingCounts } from "../../lib/db";
+import AllUnits, { GroupedUnit, GroupSummary } from "../../components/AllUnits";
+import { getPropertiesWithOverrides, getRecentBookingCounts, getGroupedProperties } from "../../lib/db";
+import { PROPERTY_GROUPS } from "../../lib/property-groups";
+import { SITE } from "../../lib/site";
 import { Property } from "../../types";
 import { useFavorites } from "../../lib/localStorage";
 
 type Props = { properties: Property[]; popularIds: number[] };
+type AllUnitsProps = { mode: "all-units"; units: GroupedUnit[]; groups: GroupSummary[] };
 
 type AvailabilityInfo = { id: number; nights: number; nightly: number; total: number };
 
@@ -439,9 +443,31 @@ const Properties = ({ properties, popularIds }: Props) => {
   );
 };
 
-export default Properties;
+// Stay with Precision serves one "All units" page (every visible group);
+// Evergreen keeps its Pensacola listing with search, filters and compare.
+const PropertiesPage = (props: Props | AllUnitsProps) =>
+  "mode" in props ? <AllUnits units={props.units} groups={props.groups} /> : <Properties {...props} />;
+
+export default PropertiesPage;
 
 export const getServerSideProps = async () => {
+  if (SITE.id === "precision") {
+    const grouped = await getGroupedProperties();
+    const units = grouped.map((p: any) => ({
+      ...p,
+      images: p.images.slice(0, 8),
+      description: p.description ? p.description.slice(0, 200) : null,
+      listing_images: undefined,
+      amenities: undefined,
+    }));
+    const groups: GroupSummary[] = PROPERTY_GROUPS
+      .map((g) => ({ id: g.id, label: g.label, site: g.site, count: units.filter((u) => u.group === g.id).length }))
+      .filter((g) => g.count > 0)
+      // This site's own groups first, the other site's after.
+      .sort((a, b) => Number(a.site !== SITE.id) - Number(b.site !== SITE.id));
+    return { props: { mode: "all-units", units: JSON.parse(JSON.stringify(units)), groups } };
+  }
+
   const [properties, bookingCounts] = await Promise.all([
     getPropertiesWithOverrides("Pensacola"),
     getRecentBookingCounts(),

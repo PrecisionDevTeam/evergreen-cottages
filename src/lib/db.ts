@@ -1,4 +1,6 @@
 import { PrismaClient } from "@prisma/client";
+import { getGroup, groupForProperty, parseHiddenGroups, PropertyGroupId } from "./property-groups";
+import type { SiteId } from "./site";
 
 const globalForPrisma = globalThis as unknown as { prisma: PrismaClient };
 
@@ -266,7 +268,7 @@ export async function getStayByToken(token: string) {
 
 // ── Website content (admin-editable) ────────────────────────────────────
 
-type WebsiteContentKey = "homepage_hero" | "homepage_featured" | "homepage_stats" | "services" | "faq";
+type WebsiteContentKey = "homepage_hero" | "homepage_featured" | "homepage_stats" | "services" | "faq" | "property_groups";
 
 export async function getWebsiteContent(key: WebsiteContentKey) {
   const row = await prisma.websiteContent.findUnique({
@@ -377,6 +379,36 @@ export async function getPropertiesWithOverrides(city?: string) {
         amenityList: p.amenities ? p.amenities.split(", ").filter(Boolean) : [],
       };
     });
+}
+
+// ── Property groups (both sites) ────────────────────────────────────────
+// Hidden groups come from the website_content row `property_groups`
+// ({"hidden_groups": [...]}) plus the HIDDEN_PROPERTY_GROUPS env var.
+
+export async function getHiddenGroups(): Promise<Set<PropertyGroupId>> {
+  const hidden = parseHiddenGroups(process.env.HIDDEN_PROPERTY_GROUPS || "");
+  try {
+    const setting = await getWebsiteContent("property_groups");
+    const fromDb = setting && typeof setting === "object" && !Array.isArray(setting)
+      ? (setting as Record<string, unknown>).hidden_groups
+      : undefined;
+    parseHiddenGroups(fromDb).forEach((g) => hidden.add(g));
+  } catch {
+    // No row (or table) yet: env setting only.
+  }
+  return hidden;
+}
+
+/**
+ * Every visible unit with its group, minus hidden groups. Pass `site` to keep
+ * only the groups that site's unit pages serve; omit it for the All units page.
+ */
+export async function getGroupedProperties(options: { site?: SiteId } = {}) {
+  const [properties, hidden] = await Promise.all([getPropertiesWithOverrides(), getHiddenGroups()]);
+  return properties
+    .map((p) => ({ ...p, group: groupForProperty(p) }))
+    .filter((p) => !hidden.has(p.group))
+    .filter((p) => !options.site || getGroup(p.group).site === options.site);
 }
 
 // ── Availability search across all units ────────────────────────────────

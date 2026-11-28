@@ -11,13 +11,16 @@ type Props = {
   onToggleFavorite?: (id: number) => void;
   recentBookings?: number;
   availability?: { nights: number; nightly: number; total: number; checkIn?: string; checkOut?: string; guests?: number } | null;
+  /** Origin of the other site when this unit's page lives there (e.g. Evergreen units on Stay with Precision). */
+  hrefBase?: string;
 };
 
-export default function PropertyCard({ property, priority = false, comparing, onToggleCompare, isFavorite, onToggleFavorite, recentBookings, availability }: Props) {
+export default function PropertyCard({ property, priority = false, comparing, onToggleCompare, isFavorite, onToggleFavorite, recentBookings, availability, hrefBase = "" }: Props) {
   const href =
-    availability?.checkIn && availability?.checkOut
+    hrefBase +
+    (availability?.checkIn && availability?.checkOut
       ? `/properties/${property.id}?checkIn=${availability.checkIn}&checkOut=${availability.checkOut}${availability.guests ? `&guests=${availability.guests}` : ""}`
-      : `/properties/${property.id}`;
+      : `/properties/${property.id}`);
 
   return (
     <Link
