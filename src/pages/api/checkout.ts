@@ -2,6 +2,7 @@ import { NextApiRequest, NextApiResponse } from "next";
 import Stripe from "stripe";
 import { getProperty, getCalendar, prisma } from "../../lib/db";
 import { verifyOrigin, rateLimit } from "../../lib/api-security";
+import { isLegacyHostawayBookingEnabled, BOOKING_MOVED_MESSAGE } from "../../lib/booking-mode";
 
 // @ts-ignore
 const stripe = new Stripe(process.env.STRIPE_API_KEY || "");
@@ -16,6 +17,11 @@ function formatDateLabel(dateStr: string): string {
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
+  }
+  // Property bookings go through Hospitable Direct now. The old checkout books
+  // against the frozen Hostaway calendar, so it stays off unless explicitly enabled.
+  if (!isLegacyHostawayBookingEnabled()) {
+    return res.status(410).json({ error: BOOKING_MOVED_MESSAGE });
   }
   if (!verifyOrigin(req, res)) return;
   if (!rateLimit(req, res, 10)) return;

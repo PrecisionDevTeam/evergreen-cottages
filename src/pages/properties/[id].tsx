@@ -6,7 +6,10 @@ import Link from "next/link";
 import { useState, useMemo, useEffect, useRef } from "react";
 import Layout from "../../components/Layout";
 import AvailabilityCalendar from "../../components/AvailabilityCalendar";
+import HospitableBookingWidget from "../../components/HospitableBookingWidget";
 import { getPropertyWithOverride, getCalendar, getPropertyReviews, getTotalGuestCounts, getAvailableNightsThisMonth, getLastBookedMap } from "../../lib/db";
+import { isLegacyHostawayBookingEnabled } from "../../lib/booking-mode";
+import { getHospitableWidget } from "../../lib/hospitable-direct";
 import { Property, CalendarDay, Review } from "../../types";
 import { useRecentlyViewed } from "../../lib/localStorage";
 import Breadcrumbs from "../../components/Breadcrumbs";
@@ -18,6 +21,9 @@ type Props = {
   totalGuests: number;
   availableNightsThisMonth: number | null;
   lastBooked: string | null;
+  /** "hospitable" = Hospitable Direct widget; "legacy" = old Hostaway + Stripe flow (off by default). */
+  bookingMode: "hospitable" | "legacy";
+  hospitableWidgetCode: string | null;
 };
 
 function stripEmojis(text: string): string {
@@ -151,7 +157,8 @@ function AmenitiesSection({ amenityList, expanded, onToggle }: { amenityList: st
   );
 }
 
-const PropertyDetail = ({ property, calendar, reviews, totalGuests, availableNightsThisMonth, lastBooked }: Props) => {
+const PropertyDetail = ({ property, calendar, reviews, totalGuests, availableNightsThisMonth, lastBooked, bookingMode, hospitableWidgetCode }: Props) => {
+  const useHospitable = bookingMode === "hospitable";
   const [currentImage, setCurrentImage] = useState(0);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [descExpanded, setDescExpanded] = useState(false);
@@ -715,6 +722,24 @@ const PropertyDetail = ({ property, calendar, reviews, totalGuests, availableNig
 
           {/* Right — Booking Card */}
           <div className="lg:col-span-1">
+            {useHospitable ? (
+            <div ref={calendarRef} id="book" className="bg-white border border-sand-200 rounded-2xl p-4 shadow-sm scroll-mt-24">
+              <h2 className="text-lg font-semibold text-ocean-600 mb-1 font-serif">Check availability &amp; book</h2>
+              <p className="text-xs text-sand-400 mb-3">Live prices and availability. Secure checkout.</p>
+              <HospitableBookingWidget widgetCode={hospitableWidgetCode} />
+              <div className="mt-4 pt-4 border-t border-sand-100">
+                <a
+                  href="tel:+15108227060"
+                  className="flex items-center justify-center text-sm text-ocean-500 font-medium hover:text-coral-500 transition-colors"
+                >
+                  <svg className="w-4 h-4 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
+                  </svg>
+                  Questions? Call or text (510) 822-7060
+                </a>
+              </div>
+            </div>
+            ) : (
             <div ref={calendarRef} className="bg-white border border-sand-200 rounded-2xl p-5 sticky top-24 shadow-sm">
               <div className="text-2xl font-bold text-ocean-500 mb-0.5 font-serif">
                 {priceCalc
@@ -894,6 +919,7 @@ const PropertyDetail = ({ property, calendar, reviews, totalGuests, availableNig
                 </a>
               </div>
             </div>
+            )}
           </div>
         </div>
       </div>
@@ -919,6 +945,17 @@ const PropertyDetail = ({ property, calendar, reviews, totalGuests, availableNig
       )}
 
       {/* Mobile sticky booking bar */}
+      {useHospitable ? (
+      <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-sand-200 px-4 py-3 flex items-center justify-between lg:hidden z-40 shadow-[0_-2px_10px_rgba(0,0,0,0.08)]">
+        <div className="text-sm font-medium text-ocean-600">Book direct</div>
+        <button
+          onClick={() => calendarRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}
+          className="px-6 py-2.5 rounded-xl font-semibold text-sm transition-colors bg-ocean-500 text-white hover:bg-ocean-600"
+        >
+          Check availability
+        </button>
+      </div>
+      ) : (
       <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-sand-200 px-4 py-3 flex items-center justify-between lg:hidden z-40 shadow-[0_-2px_10px_rgba(0,0,0,0.08)]">
         <div>
           {priceCalc ? (
@@ -951,6 +988,7 @@ const PropertyDetail = ({ property, calendar, reviews, totalGuests, availableNig
           {bookingLoading ? "Processing..." : priceCalc ? `Book — $${priceCalc.total}` : "Select dates"}
         </button>
       </div>
+      )}
     </Layout>
   );
 };
@@ -964,8 +1002,13 @@ export const getServerSideProps: GetServerSideProps = async ({ params }) => {
   const property = await getPropertyWithOverride(id);
   if (!property) return { notFound: true };
 
+  // Hospitable Direct is the default. The legacy calendar is only loaded for
+  // the old Hostaway checkout, which is off unless LEGACY_HOSTAWAY_BOOKING=true.
+  const legacyBooking = isLegacyHostawayBookingEnabled();
+  const widget = legacyBooking ? null : getHospitableWidget(id);
+
   const [calendar, reviews, guestCounts, availableNights, lastBookedMap] = await Promise.all([
-    getCalendar(property.hostaway_property_id, 365).catch(() => []),
+    legacyBooking ? getCalendar(property.hostaway_property_id, 365).catch(() => []) : Promise.resolve([]),
     getPropertyReviews(property.hostaway_property_id, 6).catch(() => []),
     getTotalGuestCounts().catch(() => ({})),
     getAvailableNightsThisMonth().catch(() => ({})),
@@ -984,6 +1027,8 @@ export const getServerSideProps: GetServerSideProps = async ({ params }) => {
       totalGuests: (guestCounts as Record<number, number>)[id] || 0,
       availableNightsThisMonth: availNights,
       lastBooked: (lastBookedMap as Record<number, string>)[id] || null,
+      bookingMode: legacyBooking ? "legacy" : "hospitable",
+      hospitableWidgetCode: widget?.widgetCode ?? null,
     },
   };
 };

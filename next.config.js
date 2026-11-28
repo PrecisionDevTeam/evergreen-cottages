@@ -10,10 +10,11 @@ const securityHeaders = [
     key: "Content-Security-Policy",
     value: [
       "default-src 'self'",
-      "script-src 'self' 'unsafe-inline' https://js.stripe.com",
-      "frame-src https://js.stripe.com https://checkout.stripe.com https://www.openstreetmap.org",
+      // Hospitable Direct booking widget (unit pages) loads from *.hospitable.com.
+      "script-src 'self' 'unsafe-inline' https://js.stripe.com https://hospitable.com https://*.hospitable.com",
+      "frame-src https://js.stripe.com https://checkout.stripe.com https://www.openstreetmap.org https://hospitable.com https://*.hospitable.com",
       "img-src 'self' data: https://hostaway-platform.s3.us-west-2.amazonaws.com https://images.unsplash.com",
-      "connect-src 'self' https://api.stripe.com",
+      "connect-src 'self' https://api.stripe.com https://hospitable.com https://*.hospitable.com",
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
       "font-src 'self' https://fonts.gstatic.com",
     ].join("; "),

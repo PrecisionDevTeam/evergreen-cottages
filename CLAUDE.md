@@ -79,6 +79,15 @@ evergreen-cottages/
 └── .env.local                     # DATABASE_URL + Stripe keys
 ```
 
+## Booking Provider (Nov 2026)
+
+Hospitable is the channel manager. Unit pages book through **Hospitable Direct's widget**:
+- Widget codes: `src/lib/hospitable-direct.ts` (site property id → unit → Hospitable property id → widget code). `null` code → "call or text to book" card.
+- Component: `src/components/HospitableBookingWidget.tsx` (inserts the code as-is, runs its scripts, handles the `iframeHeight` resize message).
+- CSP in `next.config.js` must allow `*.hospitable.com` in `script-src`, `frame-src`, `connect-src`.
+- The old Hostaway + Stripe booking and extension flow is OFF unless `LEGACY_HOSTAWAY_BOOKING=true` (`src/lib/booking-mode.ts`). Don't re-enable it: Hostaway no longer controls availability.
+- Open gaps (photos on Hostaway S3, search/prices from the frozen calendar, extensions, My Stay): `docs/hospitable-direct-migration.md`.
+
 ## Database
 
 This project reads from the SAME Railway Postgres database as hostaway-data-hub.

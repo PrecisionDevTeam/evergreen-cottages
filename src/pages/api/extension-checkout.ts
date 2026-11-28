@@ -3,6 +3,7 @@ import Stripe from "stripe";
 import * as crypto from "crypto";
 import { getProperty, prisma } from "../../lib/db";
 import { verifyOrigin, rateLimit } from "../../lib/api-security";
+import { isLegacyHostawayBookingEnabled, EXTENSIONS_PAUSED_MESSAGE } from "../../lib/booking-mode";
 
 // @ts-ignore
 const stripe = new Stripe(process.env.STRIPE_API_KEY || "");
@@ -24,6 +25,11 @@ const stripe = new Stripe(process.env.STRIPE_API_KEY || "");
  */
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
+  // Extensions create the new reservation in Hostaway (via the webhook) and check
+  // Hostaway availability, so they stay off unless the legacy flow is enabled.
+  if (!isLegacyHostawayBookingEnabled()) {
+    return res.status(410).json({ error: EXTENSIONS_PAUSED_MESSAGE });
+  }
   if (!verifyOrigin(req, res)) return;
   if (!rateLimit(req, res, 10)) return;
 

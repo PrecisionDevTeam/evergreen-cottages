@@ -2,6 +2,7 @@ import { GetServerSideProps } from "next";
 import { useState, useMemo } from "react";
 import Layout from "../../components/Layout";
 import { prisma } from "../../lib/db";
+import { isLegacyHostawayBookingEnabled, EXTENSIONS_PAUSED_MESSAGE } from "../../lib/booking-mode";
 import * as crypto from "crypto";
 
 type CalendarDay = {
@@ -39,8 +40,32 @@ type Props = {
   priceOverrideSig?: string | null;
 };
 
-export default function ExtendStay(props: Props) {
+type PausedProps = { extensionsPaused: true };
+
+export default function ExtendStay(props: Props | PausedProps) {
+  if ("extensionsPaused" in props) return <ExtensionsPaused />;
   return <ExtendStayCombined {...props} />;
+}
+
+// Shown while online extensions are off (they depend on Hostaway, which is being
+// retired). Guests extend by phone or text instead.
+function ExtensionsPaused() {
+  return (
+    <Layout title="Extend your stay" description="Extend your stay at Evergreen Cottages.">
+      <div className="max-w-xl mx-auto px-4 py-16 text-center">
+        <h1 className="text-2xl font-serif text-ocean-600 mb-3">Want to stay longer?</h1>
+        <p className="text-sand-600 mb-6">{EXTENSIONS_PAUSED_MESSAGE}</p>
+        <div className="flex flex-col sm:flex-row gap-3 justify-center">
+          <a href="tel:+15108227060" className="px-6 py-3 rounded-xl font-semibold bg-ocean-500 text-white hover:bg-ocean-600 transition-colors">
+            Call (510) 822-7060
+          </a>
+          <a href="sms:+15108227060" className="px-6 py-3 rounded-xl font-semibold border border-ocean-500 text-ocean-500 hover:bg-ocean-50 transition-colors">
+            Text us
+          </a>
+        </div>
+      </div>
+    </Layout>
+  );
 }
 
 const DAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
@@ -467,6 +492,11 @@ function verifyPriceOverride(priceStr: string | string[] | undefined, sig: strin
 export const getServerSideProps: GetServerSideProps = async (context) => {
   const token = context.params?.token as string;
   if (!token) return { notFound: true };
+  if (!isLegacyHostawayBookingEnabled()) {
+    // Same 404 for bad links as before; valid links get the "call or text" page.
+    if (!verifyToken(token)) return { notFound: true };
+    return { props: { extensionsPaused: true } };
+  }
   const rawUnit = context.query.unit;
   const defaultUnitId = rawUnit && !Array.isArray(rawUnit) ? (parseInt(rawUnit, 10) || null) : null;
   const rawPs = !Array.isArray(context.query.ps) ? (context.query.ps ?? null) : null;
