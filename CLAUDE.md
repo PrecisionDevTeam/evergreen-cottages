@@ -51,7 +51,7 @@ evergreen-cottages/
 │   │       ├── checkout.ts        # Stripe session for property bookings
 │   │       ├── extension-checkout.ts  # Stripe session for stay extensions (same/other unit)
 │   │       ├── service-checkout.ts    # Stripe session for services (name + unit pre-filled from URL params; server-side date lookup from DB by unit; no email pre-fill on unauthenticated form)
-│   │       ├── shop-checkout.ts       # Stripe session for shop items
+│   │       ├── shop-checkout.ts       # Stripe session for shop items (no email pre-fill on unauthenticated form)
 │   │       ├── webhook.ts         # Stripe webhook → Hostaway reservation + service/extension notifications
 │   │       ├── gift-card.ts       # Gift card purchase
 │   │       ├── validate-promo.ts  # Promo code validation

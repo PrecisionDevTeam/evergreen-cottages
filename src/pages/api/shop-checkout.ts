@@ -95,8 +95,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   const totalCents = subtotal + SERVICE_FEE_CENTS;
 
-  // Try to resolve guest email from current reservation
-  let resolvedEmail: string | undefined;
+  // No email pre-fill: this form is unauthenticated, so looking up the current
+  // guest's email by property name would show it to anyone who types that name
+  // (same rule as service-checkout.ts). Stripe Checkout asks for the email.
+  const resolvedEmail: string | undefined = undefined;
   // Money goes to the account that owns the unit; otherwise this site's account.
   let stripeAccount: StripeAccountId = SITE.stripeAccount;
   if (propertyName && propertyName.length >= 5) {
@@ -106,17 +108,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       });
       if (property) {
         stripeAccount = getGroup(groupForProperty(property)).stripeAccount;
-        const reservation = await prisma.reservation.findFirst({
-          where: {
-            property_id: property.id,
-            status: { notIn: ["cancelled", "canceled", "declined", "inquiry"] },
-            check_in: { lte: new Date() },
-            check_out: { gte: new Date() },
-          },
-          include: { guest: true },
-          orderBy: { check_in: "desc" },
-        });
-        resolvedEmail = reservation?.guest?.primary_email || undefined;
       }
     } catch {
       // Non-blocking
