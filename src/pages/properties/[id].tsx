@@ -7,7 +7,9 @@ import { useState, useMemo, useEffect, useRef } from "react";
 import Layout from "../../components/Layout";
 import AvailabilityCalendar from "../../components/AvailabilityCalendar";
 import HospitableBookingWidget from "../../components/HospitableBookingWidget";
-import { getPropertyWithOverride, getCalendar, getPropertyReviews, getTotalGuestCounts, getAvailableNightsThisMonth, getLastBookedMap } from "../../lib/db";
+import { getPropertyWithOverride, getCalendar, getPropertyReviews, getTotalGuestCounts, getAvailableNightsThisMonth, getLastBookedMap, getHiddenGroups } from "../../lib/db";
+import { getGroup, groupForProperty } from "../../lib/property-groups";
+import { SITE, SITES } from "../../lib/site";
 import { isLegacyHostawayBookingEnabled } from "../../lib/booking-mode";
 import { getHospitableWidget } from "../../lib/hospitable-direct";
 import { Property, CalendarDay, Review } from "../../types";
@@ -23,6 +25,8 @@ type Props = {
   lastBooked: string | null;
   /** "hospitable" = Hospitable Direct widget; "legacy" = old Hostaway + Stripe flow (off by default). */
   bookingMode: "hospitable" | "legacy";
+  /** Property group (src/lib/property-groups.ts); "pensacola" = Evergreen. */
+  group: string;
   hospitableWidgetCode: string | null;
 };
 
@@ -157,8 +161,9 @@ function AmenitiesSection({ amenityList, expanded, onToggle }: { amenityList: st
   );
 }
 
-const PropertyDetail = ({ property, calendar, reviews, totalGuests, availableNightsThisMonth, lastBooked, bookingMode, hospitableWidgetCode }: Props) => {
+const PropertyDetail = ({ property, calendar, reviews, totalGuests, availableNightsThisMonth, lastBooked, bookingMode, hospitableWidgetCode, group }: Props) => {
   const useHospitable = bookingMode === "hospitable";
+  const isPensacola = group === "pensacola";
   const [currentImage, setCurrentImage] = useState(0);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [descExpanded, setDescExpanded] = useState(false);
@@ -336,10 +341,10 @@ const PropertyDetail = ({ property, calendar, reviews, totalGuests, availableNig
           description: property.description ? stripEmojis(property.description).slice(0, 300) : undefined,
           address: {
             "@type": "PostalAddress",
-            streetAddress: property.address || "3801 Mobile Highway",
-            addressLocality: "Pensacola",
-            addressRegion: "FL",
-            postalCode: "32505",
+            streetAddress: property.address || (isPensacola ? "3801 Mobile Highway" : undefined),
+            addressLocality: property.city || (isPensacola ? "Pensacola" : undefined),
+            addressRegion: property.state || (isPensacola ? "FL" : undefined),
+            postalCode: property.zipcode || (isPensacola ? "32505" : undefined),
             addressCountry: "US",
           },
           ...(property.lat && property.lng ? {
@@ -348,7 +353,7 @@ const PropertyDetail = ({ property, calendar, reviews, totalGuests, availableNig
           image: images[0] || undefined,
           priceRange: `$${property.base_price || 65}/night`,
           telephone: "+15108227060",
-          url: `https://www.evergreencottagespensacola.com/properties/${property.id}`,
+          url: `${SITE.origin}/properties/${property.id}`,
           ...(avgRating > 0 ? {
             aggregateRating: {
               "@type": "AggregateRating",
@@ -585,10 +590,11 @@ const PropertyDetail = ({ property, calendar, reviews, totalGuests, availableNig
                   />
                 </div>
                 <p className="text-xs text-sand-400 mt-2">
-                  {property.address || "3801 Mobile Highway, Pensacola, FL 32505"}
+                  {property.address || (isPensacola ? "3801 Mobile Highway, Pensacola, FL 32505" : [property.city, property.state].filter(Boolean).join(", "))}
                 </p>
 
-                {/* Nearby places */}
+                {/* Nearby places (Pensacola units only) */}
+                {isPensacola && (
                 <div className="mt-4 grid grid-cols-2 gap-2">
                   {[
                     { name: "Pensacola Beach", dist: "20 min", icon: "M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" },
@@ -607,9 +613,12 @@ const PropertyDetail = ({ property, calendar, reviews, totalGuests, availableNig
                     </div>
                   ))}
                 </div>
+                )}
+                {isPensacola && (
                 <Link href="/guide" className="text-ocean-500 text-xs font-medium hover:text-coral-500 transition-colors mt-3 inline-block">
                   View full area guide &rarr;
                 </Link>
+                )}
               </div>
             )}
 
@@ -1002,6 +1011,14 @@ export const getServerSideProps: GetServerSideProps = async ({ params }) => {
   const property = await getPropertyWithOverride(id);
   if (!property) return { notFound: true };
 
+  // Each group's unit pages live on one site; hidden groups 404 everywhere.
+  const group = groupForProperty(property);
+  if ((await getHiddenGroups()).has(group)) return { notFound: true };
+  const groupSite = getGroup(group).site;
+  if (groupSite !== SITE.id && SITES[groupSite].live) {
+    return { redirect: { destination: `${SITES[groupSite].origin}/properties/${id}`, permanent: false } };
+  }
+
   // Hospitable Direct is the default. The legacy calendar is only loaded for
   // the old Hostaway checkout, which is off unless LEGACY_HOSTAWAY_BOOKING=true.
   const legacyBooking = isLegacyHostawayBookingEnabled();
@@ -1028,6 +1045,7 @@ export const getServerSideProps: GetServerSideProps = async ({ params }) => {
       availableNightsThisMonth: availNights,
       lastBooked: (lastBookedMap as Record<number, string>)[id] || null,
       bookingMode: legacyBooking ? "legacy" : "hospitable",
+      group,
       hospitableWidgetCode: widget?.widgetCode ?? null,
     },
   };

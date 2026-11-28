@@ -1,10 +1,8 @@
 import { NextApiRequest, NextApiResponse } from "next";
+import { ALL_SITE_ORIGINS } from "./site";
 
-const ALLOWED_ORIGINS = [
-  "https://evergreencottagespensacola.com",
-  "https://www.evergreencottagespensacola.com",
-  "https://evergreen-cottages-production.up.railway.app",
-];
+// Both sites (Evergreen + Stay with Precision) share this codebase; see src/lib/site.ts.
+const ALLOWED_ORIGINS = ALL_SITE_ORIGINS;
 
 /**
  * Verify the request origin matches our domain (CSRF protection).

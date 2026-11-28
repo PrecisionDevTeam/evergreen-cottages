@@ -1,11 +1,11 @@
 import { NextApiRequest, NextApiResponse } from "next";
-import Stripe from "stripe";
+import { getGroup, groupForProperty } from "../../lib/property-groups";
+import { getStripe } from "../../lib/stripe-accounts";
+import { SITE } from "../../lib/site";
 import { getProperty, getCalendar, prisma } from "../../lib/db";
 import { verifyOrigin, rateLimit } from "../../lib/api-security";
 import { isLegacyHostawayBookingEnabled, BOOKING_MOVED_MESSAGE } from "../../lib/booking-mode";
 
-// @ts-ignore
-const stripe = new Stripe(process.env.STRIPE_API_KEY || "");
 
 function formatDateLabel(dateStr: string): string {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr;
@@ -141,6 +141,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
     const sanitizedGuestName = typeof guestName === "string" ? guestName.trim().slice(0, 100) : "";
 
+    // Legacy flow (Pensacola only): charge the account that owns the unit.
+    const stripeAccount = getGroup(groupForProperty(property)).stripeAccount;
+    // Untyped on purpose, as before: this legacy call passes params newer than the SDK types.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const stripe: any = getStripe(stripeAccount);
     const session = await stripe.checkout.sessions.create({
       payment_method_types: ["card"],
       mode: "payment",
@@ -191,8 +196,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         occasion: typeof occasion === "string" ? occasion.slice(0, 50) : "",
         guest_name: sanitizedGuestName,
       },
-      success_url: `${process.env.NEXT_PUBLIC_BASE_URL || "https://www.evergreencottagespensacola.com"}/booking/success?session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${process.env.NEXT_PUBLIC_BASE_URL || "https://www.evergreencottagespensacola.com"}/properties/${property.id}`,
+      // Hardcoded per-site origins (never NEXT_PUBLIC_BASE_URL — it pointed at the Railway URL).
+      success_url: `${SITE.origin}/booking/success?session_id={CHECKOUT_SESSION_ID}&acct=${stripeAccount}`,
+      cancel_url: `${SITE.origin}/properties/${property.id}`,
     });
 
     return res.status(200).json({ url: session.url });

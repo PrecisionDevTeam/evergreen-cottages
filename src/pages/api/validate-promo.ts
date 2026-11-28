@@ -1,9 +1,7 @@
 import { NextApiRequest, NextApiResponse } from "next";
-import Stripe from "stripe";
 import { verifyOrigin, rateLimit } from "../../lib/api-security";
-
-// @ts-ignore
-const stripe = new Stripe(process.env.STRIPE_API_KEY || "");
+import { SITE } from "../../lib/site";
+import { getStripe } from "../../lib/stripe-accounts";
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== "POST") {
@@ -19,7 +17,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   try {
     // Look up promotion code in Stripe
-    const promoCodes = await stripe.promotionCodes.list({
+    // Promo codes live in the Stripe account this site charges into.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const promoCodes: any = await getStripe(SITE.stripeAccount).promotionCodes.list({
       code: code.toUpperCase().trim(),
       active: true,
       limit: 1,

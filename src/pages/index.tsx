@@ -3,7 +3,10 @@ import { useRouter } from "next/router";
 import { useState } from "react";
 import Layout from "../components/Layout";
 import PropertyCard from "../components/PropertyCard";
-import { getPropertiesWithOverrides, getReviews, getWebsiteContent } from "../lib/db";
+import PrecisionHome, { HomeGroup } from "../components/PrecisionHome";
+import { getPropertiesWithOverrides, getReviews, getWebsiteContent, getGroupedProperties } from "../lib/db";
+import { PROPERTY_GROUPS } from "../lib/property-groups";
+import { SITE } from "../lib/site";
 import { Property, Review } from "../types";
 
 const todayKey = () => new Date().toISOString().split("T")[0];
@@ -310,9 +313,26 @@ const Home = ({ properties, reviews, reviewCount, avgRating, hero }: Props) => {
   );
 };
 
-export default Home;
+// Stay with Precision gets its own home page (one card per property group).
+const HomePage = (props: Props | { mode: "precision"; groups: HomeGroup[] }) =>
+  "mode" in props ? <PrecisionHome groups={props.groups} /> : <Home {...props} />;
+
+export default HomePage;
 
 export const getServerSideProps = async () => {
+  if (SITE.id === "precision") {
+    const grouped = await getGroupedProperties();
+    const groups: HomeGroup[] = PROPERTY_GROUPS
+      .map((g) => {
+        const units = grouped.filter((p) => p.group === g.id);
+        const firstImage = units.map((u) => u.images?.[0]).find((img) => typeof img === "string");
+        return { id: g.id, label: g.label, site: g.site, count: units.length, image: (firstImage as string) ?? null };
+      })
+      .filter((g) => g.count > 0)
+      .sort((a, b) => Number(a.site !== SITE.id) - Number(b.site !== SITE.id));
+    return { props: { mode: "precision", groups } };
+  }
+
   const { prisma } = await import("../lib/db");
   const [properties, reviews, stats, heroRaw] = await Promise.all([
     getPropertiesWithOverrides("Pensacola"),

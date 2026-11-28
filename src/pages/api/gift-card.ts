@@ -1,9 +1,7 @@
 import { NextApiRequest, NextApiResponse } from "next";
-import Stripe from "stripe";
 import { verifyOrigin, rateLimit, safeString } from "../../lib/api-security";
-
-// @ts-ignore
-const stripe = new Stripe(process.env.STRIPE_API_KEY || "");
+import { SITE } from "../../lib/site";
+import { getStripe } from "../../lib/stripe-accounts";
 
 const GIFT_AMOUNTS = [50, 100, 150, 200, 250, 500];
 
@@ -24,7 +22,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
 
   try {
-    const session = await stripe.checkout.sessions.create({
+    // Gift cards are sold by the site, so they're paid into the site's account.
+    const session = await getStripe(SITE.stripeAccount).checkout.sessions.create({
       payment_method_types: ["card"],
       mode: "payment",
       line_items: [
@@ -49,8 +48,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         recipientName: recipientName || "",
         message: message || "",
       },
-      success_url: `${process.env.NEXT_PUBLIC_BASE_URL || "https://www.evergreencottagespensacola.com"}/booking/gift-success?session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${process.env.NEXT_PUBLIC_BASE_URL || "https://www.evergreencottagespensacola.com"}/gift-cards`,
+      // Hardcoded per-site origins (never NEXT_PUBLIC_BASE_URL — it pointed at the Railway URL).
+      success_url: `${SITE.origin}/booking/gift-success?session_id={CHECKOUT_SESSION_ID}&acct=${SITE.stripeAccount}`,
+      cancel_url: `${SITE.origin}/gift-cards`,
     });
 
     return res.status(200).json({ url: session.url });

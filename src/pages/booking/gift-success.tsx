@@ -1,10 +1,8 @@
 import Link from "next/link";
 import { GetServerSideProps } from "next";
 import Layout from "../../components/Layout";
-import Stripe from "stripe";
-
-// @ts-ignore
-const stripe = new Stripe(process.env.STRIPE_API_KEY || "");
+import { SITE } from "../../lib/site";
+import { isStripeAccountId, retrieveCheckoutSession } from "../../lib/stripe-accounts";
 
 export default function GiftSuccess({ amount }: { amount: string }) {
   return (
@@ -41,7 +39,11 @@ export const getServerSideProps: GetServerSideProps = async ({ query }) => {
   }
 
   try {
-    const session = await stripe.checkout.sessions.retrieve(sessionId);
+    // The success URL says which Stripe account made the session (acct=);
+    // retrieveCheckoutSession falls back to the other account if needed.
+    const hint = isStripeAccountId(query.acct) ? query.acct : SITE.stripeAccount;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const session: any = (await retrieveCheckoutSession(sessionId, hint)).session;
     if (session.payment_status !== "paid") {
       return { redirect: { destination: "/gift-cards", permanent: false } };
     }
