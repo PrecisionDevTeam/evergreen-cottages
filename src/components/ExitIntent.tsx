@@ -56,7 +56,7 @@ export default function ExitIntent() {
         <div className="text-4xl mb-3">🏖️</div>
         <h2 className="text-2xl font-serif text-ocean-500 mb-2">Wait — don&apos;t miss out!</h2>
         <p className="text-sand-500 text-sm mb-6">
-          Book direct and save 10-15% vs Airbnb. No platform fees, 24/7 support, and keyless smart lock entry.
+          Book direct with our team: real people 24/7 and keyless smart lock entry.
         </p>
 
         <Link

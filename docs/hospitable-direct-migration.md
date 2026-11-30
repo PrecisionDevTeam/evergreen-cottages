@@ -1,5 +1,7 @@
 # Moving bookings from Hostaway to Hospitable Direct
 
+> **Superseded (Nov 29, 2026):** unit pages no longer use Hospitable Direct's widget. They use our own Stripe checkout and create manual reservations in Hospitable through its API (no Hospitable fee). See `docs/direct-booking.md`. Photos, search and "from" prices now come from Hospitable too. The inventory below is kept for history.
+
 Linear: NOA-90. Hospitable has been the channel manager since November 2026, and the Hostaway account is closing.
 
 ## What this change does

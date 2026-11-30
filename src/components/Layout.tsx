@@ -164,7 +164,7 @@ export default function Layout({ children, title, description, dark, schema, hid
                 href="/properties"
                 className="block bg-ocean-500 text-white px-4 py-3.5 rounded-xl text-center font-semibold mt-4"
               >
-                Book Direct &mdash; Save 10-15%
+                Book Direct with Our Team
               </Link>
             </div>
           </div>

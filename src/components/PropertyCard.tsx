@@ -120,7 +120,7 @@ export default function PropertyCard({ property, priority = false, comparing, on
         </div>
         {availability ? (
           <p className="text-xs text-evergreen-600 font-medium mt-1.5">
-            ${availability.total} total for {availability.nights} night{availability.nights > 1 ? "s" : ""} + cleaning
+            ${availability.total} for {availability.nights} night{availability.nights > 1 ? "s" : ""} with cleaning, before tax
           </p>
         ) : recentBookings ? (
           <p className="text-xs text-coral-500 font-medium mt-1.5">

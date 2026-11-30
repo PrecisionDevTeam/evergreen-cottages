@@ -2,207 +2,210 @@ import { NextApiRequest, NextApiResponse } from "next";
 import { getGroup, groupForProperty } from "../../lib/property-groups";
 import { getStripe } from "../../lib/stripe-accounts";
 import { SITE } from "../../lib/site";
-import { getProperty, getCalendar, prisma } from "../../lib/db";
+import { getHiddenGroups, getPropertyWithOverride } from "../../lib/db";
 import { verifyOrigin, rateLimit } from "../../lib/api-security";
-import { isLegacyHostawayBookingEnabled, BOOKING_MOVED_MESSAGE } from "../../lib/booking-mode";
+import { BOOKING_PHONE_DISPLAY, cleanPhone, formatDateLabel, QuoteError, quoteDirectStay } from "../../lib/direct-booking";
+import { getHospitableUnit } from "../../lib/hospitable-properties";
+import { hasAllIdReceipts, isValidBookingRef } from "../../lib/id-receipts";
 
+/**
+ * Direct booking checkout (see src/lib/direct-booking.ts).
+ *
+ * Re-prices the stay against Hospitable's live calendar, checks that all three
+ * ID photos were uploaded, then opens a Stripe Checkout Session in the unit's
+ * Stripe account (Pensacola Ventures for Evergreen, Precision for the rest).
+ * The card is only AUTHORIZED here; /api/webhook captures it once the
+ * reservation exists in Hospitable, or releases it if the dates are gone.
+ */
 
-function formatDateLabel(dateStr: string): string {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr;
-  return new Date(dateStr + "T12:00:00").toLocaleDateString("en-US", {
-    weekday: "short", month: "short", day: "numeric", year: "numeric",
-  });
+const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,253}\.[^\s@]{2,24}$/;
+
+function cleanName(value: unknown): string {
+  if (typeof value !== "string") return "";
+  return value.replace(/[\u0000-\u001f<>]/g, "").replace(/\s+/g, " ").trim().slice(0, 50);
 }
+
+const OCCASIONS = new Set([
+  "birthday", "anniversary", "honeymoon", "graduation", "family_reunion",
+  "babymoon", "girls_trip", "guys_trip", "retirement", "work", "military", "medical", "other",
+]);
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
   }
-  // Property bookings go through Hospitable Direct now. The old checkout books
-  // against the frozen Hostaway calendar, so it stays off unless explicitly enabled.
-  if (!isLegacyHostawayBookingEnabled()) {
-    return res.status(410).json({ error: BOOKING_MOVED_MESSAGE });
-  }
   if (!verifyOrigin(req, res)) return;
-  if (!rateLimit(req, res, 10)) return;
+  if (!rateLimit(req, res, 8)) return;
 
-  const { propertyId, checkIn, checkOut, guests, promoId, occasion, guestName } = req.body;
+  const body = req.body || {};
+  const id = Number(body.propertyId);
+  if (!Number.isInteger(id) || id <= 0 || id > 2_147_483_647) {
+    return res.status(400).json({ error: "Invalid property" });
+  }
 
-  // Input validation
-  const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
-  if (!propertyId || !checkIn || !checkOut || !guests) {
-    return res.status(400).json({ error: "Missing required fields" });
+  const firstName = cleanName(body.firstName);
+  const lastName = cleanName(body.lastName);
+  const email = typeof body.email === "string" ? body.email.trim().toLowerCase().slice(0, 254) : "";
+  const phone = cleanPhone(body.phone);
+  if (!firstName || !lastName) return res.status(400).json({ error: "Please enter your first and last name." });
+  if (!EMAIL_RE.test(email)) return res.status(400).json({ error: "Please enter a valid email address." });
+  if (!phone) return res.status(400).json({ error: "Please enter a valid mobile number." });
+  if (body.acceptTerms !== true) {
+    return res.status(400).json({ error: "Please agree to the cancellation policy and house rules." });
   }
-  if (!dateRegex.test(checkIn) || !dateRegex.test(checkOut)) {
-    return res.status(400).json({ error: "Invalid date format" });
+  if (!isValidBookingRef(body.bookingRef) || !hasAllIdReceipts(body.idReceipts, body.bookingRef)) {
+    return res.status(400).json({
+      error: "PLEASE UPLOAD YOUR GOVERNMENT ID, A SELFIE AND A PHOTO OF YOUR PAYMENT CARD. YOU CAN'T COMPLETE YOUR BOOKING WITHOUT THEM.",
+    });
   }
-  const guestsNum = Math.floor(Number(guests));
-  if (!Number.isFinite(guestsNum) || guestsNum < 1 || guestsNum > 20) {
-    return res.status(400).json({ error: "Invalid guest count" });
-  }
+  const occasion = typeof body.occasion === "string" && OCCASIONS.has(body.occasion) ? body.occasion : "";
 
   try {
-    const id = parseInt(String(propertyId), 10);
-    if (!Number.isInteger(id) || id <= 0 || id > 100000) {
-      return res.status(400).json({ error: "Invalid property ID" });
-    }
-    const [property, websiteOverride] = await Promise.all([
-      getProperty(id),
-      prisma.websitePropertyOverride.findFirst({ where: { property_id: id } }),
-    ]);
-    if (!property) {
+    const property = await getPropertyWithOverride(id);
+    const group = property ? groupForProperty(property) : null;
+    if (!property || !group || (await getHiddenGroups()).has(group)) {
       return res.status(404).json({ error: "Property not found" });
     }
 
-    // Reject dates beyond our calendar window so we never silently bypass a restriction
-    const CALENDAR_WINDOW_DAYS = 365;
-    const maxAllowed = new Date();
-    maxAllowed.setDate(maxAllowed.getDate() + CALENDAR_WINDOW_DAYS);
-    if (new Date(checkOut) > maxAllowed) {
-      return res.status(400).json({
-        error: `We can only accept bookings up to ${CALENDAR_WINDOW_DAYS} days out. Please contact us for longer stays.`,
-      });
-    }
-
-    // Fetch calendar for pricing + availability + stay rules
-    const calendar = await getCalendar(property.hostaway_property_id, CALENDAR_WINDOW_DAYS);
-    const calendarPrices: Record<string, number> = {};
-    const blockedDates = new Set<string>();
-    const minNightsByDate: Record<string, number> = {};
-    const maxNightsByDate: Record<string, number> = {};
-    const closedArrival = new Set<string>();
-    const closedDeparture = new Set<string>();
-    for (const day of calendar) {
-      const key = day.date instanceof Date
-        ? day.date.toISOString().split("T")[0]
-        : String(day.date).split("T")[0];
-      if (day.price) calendarPrices[key] = Number(day.price);
-      if (!day.is_available) blockedDates.add(key);
-      if (day.min_nights && day.min_nights > 0) minNightsByDate[key] = day.min_nights;
-      if (day.max_nights && day.max_nights > 0) maxNightsByDate[key] = day.max_nights;
-      if (day.closed_on_arrival) closedArrival.add(key);
-      if (day.closed_on_departure) closedDeparture.add(key);
-    }
-
-    const start = new Date(checkIn);
-    const end = new Date(checkOut);
-    const nights = Math.ceil((end.getTime() - start.getTime()) / 86400000);
-    if (nights <= 0) {
-      return res.status(400).json({ error: "Invalid dates" });
-    }
-
-    // Closed-on-arrival / closed-on-departure gates
-    if (closedArrival.has(checkIn)) {
-      return res.status(409).json({
-        error: `Check-in is not allowed on ${formatDateLabel(checkIn)}. Please pick another arrival date.`,
-      });
-    }
-    if (closedDeparture.has(checkOut)) {
-      return res.status(409).json({
-        error: `Check-out is not allowed on ${formatDateLabel(checkOut)}. Please pick another departure date.`,
-      });
-    }
-
-    // Minimum-night gate (based on check-in day's rule)
-    const minNightsRequired = minNightsByDate[checkIn] || 0;
-    if (minNightsRequired && nights < minNightsRequired) {
-      return res.status(409).json({
-        error: `This property requires a ${minNightsRequired}-night minimum for your selected dates. You selected ${nights} night${nights === 1 ? "" : "s"}.`,
-      });
-    }
-
-    // Maximum-night gate (based on check-in day's rule)
-    const maxNightsAllowed = maxNightsByDate[checkIn] || 0;
-    if (maxNightsAllowed && nights > maxNightsAllowed) {
-      return res.status(409).json({
-        error: `This property has a ${maxNightsAllowed}-night maximum for your selected dates. You selected ${nights} night${nights === 1 ? "" : "s"}.`,
-      });
-    }
-
-    // Calendar convention: entry date = checkout date for that night (Apr 27 = night Apr 26→27).
-    // Loop i=1..nights so keys run checkIn+1..checkOut inclusive.
-    const fallbackPrice = property.base_price || 65;
-    let subtotal = 0;
-    for (let i = 1; i <= nights; i++) {
-      const d = new Date(start);
-      d.setDate(d.getDate() + i);
-      const key = d.toISOString().split("T")[0];
-      if (blockedDates.has(key)) {
-        return res.status(409).json({ error: "One or more selected dates are not available." });
+    let quote;
+    try {
+      quote = await quoteDirectStay(
+        {
+          sitePropertyId: id,
+          group,
+          checkIn: String(body.checkIn || ""),
+          checkOut: String(body.checkOut || ""),
+          adults: Number(body.adults ?? 1),
+          children: Number(body.children ?? 0),
+          pets: Number(body.pets ?? 0),
+          maxGuests: property.person_capacity,
+          petsAllowed: property.pets_allowed,
+        },
+        { fresh: true }
+      );
+    } catch (err) {
+      if (err instanceof QuoteError) {
+        return res.status(err.code === "upstream" ? 503 : 409).json({ error: err.message, code: err.code });
       }
-      subtotal += calendarPrices[key] || fallbackPrice;
+      throw err;
     }
 
-    const cleaningFee = 65;
-    const total = subtotal + cleaningFee;
+    const account = getGroup(group).stripeAccount;
+    const stripe = getStripe(account);
+    const unitName = property.name;
+    const guestCount = quote.adults + quote.children;
+    const dates = `${formatDateLabel(quote.checkIn)} – ${formatDateLabel(quote.checkOut)}, ${quote.checkOut.slice(0, 4)}`;
+    const stayDescription = `${quote.nights} nights · ${guestCount} guest${guestCount === 1 ? "" : "s"}${quote.pets ? ` · ${quote.pets} pet${quote.pets === 1 ? "" : "s"}` : ""}`;
+    const coverPhoto = getHospitableUnit(id)?.coverPhoto;
 
-    const checkInFormatted = new Date(checkIn + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
-    const checkOutFormatted = new Date(checkOut + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+    type Line = { name: string; description?: string; amount: number; image?: string | null };
+    const lines: Line[] = [
+      {
+        name: `${unitName} | ${dates}`,
+        description: quote.directDiscountCents > 0 ? `${stayDescription} · direct booking discount included` : stayDescription,
+        amount: quote.accommodationCents - quote.directDiscountCents,
+        image: coverPhoto,
+      },
+      { name: "Cleaning fee", amount: quote.cleaningFeeCents },
+      { name: "Pet fee", amount: quote.petFeeCents },
+      ...quote.otherFees.map((f) => ({ name: f.label, amount: f.amountCents })),
+      {
+        name: "Taxes",
+        description: quote.taxes.map((t) => `${t.label} $${(t.amountCents / 100).toFixed(2)}`).join(" · "),
+        amount: quote.taxCents,
+      },
+    ].filter((line) => line.amount > 0);
 
-    const sanitizedGuestName = typeof guestName === "string" ? guestName.trim().slice(0, 100) : "";
+    const lineTotal = lines.reduce((total, line) => total + line.amount, 0);
+    if (lineTotal !== quote.totalCents) {
+      console.error("CHECKOUT_TOTAL_MISMATCH:", lineTotal, quote.totalCents);
+      return res.status(500).json({ error: `Checkout failed. Please call or text ${BOOKING_PHONE_DISPLAY}.` });
+    }
 
-    // Legacy flow (Pensacola only): charge the account that owns the unit.
-    const stripeAccount = getGroup(groupForProperty(property)).stripeAccount;
-    // Untyped on purpose, as before: this legacy call passes params newer than the SDK types.
+    const metadata: Record<string, string> = {
+      type: "direct_booking",
+      v: "1",
+      site: SITE.id,
+      stripeAccount: account,
+      propertyId: String(id),
+      propertyGroup: group,
+      hospitablePropertyId: quote.hospitablePropertyId,
+      propertyName: unitName.slice(0, 200),
+      checkIn: quote.checkIn,
+      checkOut: quote.checkOut,
+      nights: String(quote.nights),
+      adults: String(quote.adults),
+      children: String(quote.children),
+      pets: String(quote.pets),
+      firstName,
+      lastName,
+      phone,
+      bookingRef: body.bookingRef,
+      accommodationCents: String(quote.accommodationCents),
+      directDiscountCents: String(quote.directDiscountCents),
+      cleaningCents: String(quote.cleaningFeeCents),
+      petCents: String(quote.petFeeCents),
+      otherFees: JSON.stringify(quote.otherFees.map((f) => [f.label.slice(0, 40), f.amountCents])).slice(0, 500),
+      taxCents: String(quote.taxCents),
+      taxes: JSON.stringify(quote.taxes.map((t) => [t.label.slice(0, 40), t.amountCents])).slice(0, 500),
+      totalCents: String(quote.totalCents),
+      priceSource: quote.source,
+      occasion,
+    };
+
+    const query = new URLSearchParams({ checkIn: quote.checkIn, checkOut: quote.checkOut, guests: String(guestCount) });
+    // Typed loosely on purpose: this API version accepts fields the bundled SDK types lag on.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const stripe: any = getStripe(stripeAccount);
-    const session = await stripe.checkout.sessions.create({
-      payment_method_types: ["card"],
+    const session = await (stripe.checkout.sessions as any).create({
       mode: "payment",
-      ...(promoId ? { discounts: [{ promotion_code: promoId }] } : { allow_promotion_codes: true }),
-      // Collect guest info for Hostaway reservation creation
+      payment_method_types: ["card"],
+      customer_email: email,
       billing_address_collection: "required",
-      phone_number_collection: { enabled: true },
-      // Always show a name field so customer_details.name is populated
-      customer_name_collection: { policy: "always" },
+      line_items: lines.map((line) => ({
+        quantity: 1,
+        price_data: {
+          currency: "usd",
+          unit_amount: line.amount,
+          product_data: {
+            name: line.name.slice(0, 250),
+            ...(line.description ? { description: line.description.slice(0, 500) } : {}),
+            ...(line.image ? { images: [line.image] } : {}),
+          },
+        },
+      })),
       payment_intent_data: {
-        description: `${websiteOverride?.website_name || property.name} | ${checkInFormatted} – ${checkOutFormatted} | ${nights} nights | ${guests} guest${Number(guests) > 1 ? "s" : ""}`,
+        // Authorize now, capture after the reservation exists in Hospitable.
+        capture_method: "manual",
+        description: `${unitName} | ${dates} | ${stayDescription}`.slice(0, 1000),
+        receipt_email: email,
+        metadata,
       },
-      line_items: [
-        {
-          price_data: {
-            currency: "usd",
-            product_data: {
-              name: `${websiteOverride?.website_name || property.name} | ${checkInFormatted} – ${checkOutFormatted}`,
-              description: `${nights} night${nights > 1 ? "s" : ""} | ${guests} guest${guests > 1 ? "s" : ""} | Direct booking`,
-              images: property.images[0] ? [property.images[0]] : [],
-            },
-            unit_amount: Math.round(subtotal * 100),
-          },
-          quantity: 1,
+      metadata,
+      custom_text: {
+        submit: {
+          message:
+            "Your card is authorized now and charged as soon as your booking is confirmed, usually within a minute. " +
+            "If the dates were just taken, the hold is released and you are not charged. Firm cancellation policy.",
         },
-        {
-          price_data: {
-            currency: "usd",
-            product_data: {
-              name: "Cleaning Fee",
-            },
-            unit_amount: Math.round(cleaningFee * 100),
-          },
-          quantity: 1,
-        },
-      ],
-      metadata: {
-        propertyId: String(property.id),
-        hostawayListingId: property.hostaway_property_id || "",
-        propertyName: websiteOverride?.website_name || property.name,
-        checkIn,
-        checkOut,
-        guests: String(guests),
-        nights: String(nights),
-        subtotal: String(subtotal),
-        cleaningFee: String(cleaningFee),
-        total: String(total),
-        occasion: typeof occasion === "string" ? occasion.slice(0, 50) : "",
-        guest_name: sanitizedGuestName,
       },
+      expires_at: Math.floor(Date.now() / 1000) + 31 * 60,
       // Hardcoded per-site origins (never NEXT_PUBLIC_BASE_URL — it pointed at the Railway URL).
-      success_url: `${SITE.origin}/booking/success?session_id={CHECKOUT_SESSION_ID}&acct=${stripeAccount}`,
-      cancel_url: `${SITE.origin}/properties/${property.id}`,
+      success_url: `${SITE.origin}/booking/success?session_id={CHECKOUT_SESSION_ID}&acct=${account}`,
+      cancel_url: `${SITE.origin}/properties/${id}?${query.toString()}`,
     });
 
+    console.log("DIRECT_CHECKOUT_STARTED:", JSON.stringify({
+      sessionId: session.id,
+      propertyId: id,
+      checkIn: quote.checkIn,
+      checkOut: quote.checkOut,
+      totalCents: quote.totalCents,
+      priceSource: quote.source,
+      stripeAccount: account,
+    }));
     return res.status(200).json({ url: session.url });
   } catch (error) {
-    return res.status(500).json({ error: "Checkout failed. Please try again or call (510) 822-7060." });
+    console.error("CHECKOUT_FAILED:", error instanceof Error ? error.message : error);
+    return res.status(500).json({ error: `Checkout failed. Please try again or call or text ${BOOKING_PHONE_DISPLAY}.` });
   }
 }

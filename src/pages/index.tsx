@@ -105,7 +105,7 @@ const Home = ({ properties, reviews, reviewCount, avgRating, hero }: Props) => {
   return (
     <Layout
       dark
-      description="17 professionally managed vacation rentals in Pensacola, Florida. Book direct and save 10-15%."
+      description="17 professionally managed vacation rentals in Pensacola, Florida. Book direct with our local team."
       schema={{
         "@context": "https://schema.org",
         "@type": "LodgingBusiness",
@@ -152,7 +152,7 @@ const Home = ({ properties, reviews, reviewCount, avgRating, hero }: Props) => {
               {hero.headline || <>Pensacola Beach<br />Vacation Rentals</>}
             </h1>
             <p className="text-lg text-white/70 mb-10 leading-relaxed max-w-lg fade-in-up" style={{ animationDelay: '0.15s' }}>
-              {hero.subtitle || "17 professionally managed cottages, minutes from the beach. Book direct and save 10-15% vs Airbnb — no platform fees."}
+              {hero.subtitle || "17 professionally managed cottages, minutes from the beach. Book direct with our local team."}
             </p>
             {/* Quick search — check availability across all units */}
             <HeroSearch propertyCount={properties.length} />
@@ -200,9 +200,9 @@ const Home = ({ properties, reviews, reviewCount, avgRating, hero }: Props) => {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
           {[
             {
-              label: "Save",
-              value: "10-15%",
-              desc: "No Airbnb or VRBO fees. Best price guaranteed when you book directly with us.",
+              label: "Upfront",
+              value: "Pricing",
+              desc: "Live prices with cleaning and taxes shown before you pay. No booking platform in the middle.",
             },
             {
               label: "Direct",

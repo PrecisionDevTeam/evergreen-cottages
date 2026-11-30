@@ -3,6 +3,7 @@ import { buffer } from "micro";
 import { prisma } from "../../lib/db";
 import { getItemById } from "../../lib/shop-catalog";
 import { constructWebhookEvent, getStripe } from "../../lib/stripe-accounts";
+import { fulfillDirectBooking } from "../../lib/direct-booking-fulfillment";
 import "../../lib/config";
 
 const HOSTAWAY_API = "https://api.hostaway.com/v1";
@@ -129,6 +130,21 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       expand: ["customer_details"],
     });
     const meta = session.metadata || {};
+
+    // Direct bookings are card holds (manual capture), so the session reads
+    // "unpaid" until the reservation exists and the hold is captured.
+    if (meta.type === "direct_booking") {
+      try {
+        const result = await fulfillDirectBooking(session, account);
+        return res.status(result.status).json(result.body);
+      } catch (err) {
+        console.error("DIRECT_BOOKING_FAILED:", JSON.stringify({
+          sessionId: session.id,
+          error: err instanceof Error ? err.message : "Unknown error",
+        }));
+        return res.status(500).json({ error: "Direct booking failed — will retry" });
+      }
+    }
 
     if (session.payment_status === "paid") {
       // Log payment (no PII — only operational data)

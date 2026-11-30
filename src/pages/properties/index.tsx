@@ -174,7 +174,7 @@ const Properties = ({ properties, popularIds }: Props) => {
   ];
 
   return (
-    <Layout title="Pensacola Vacation Rentals" description="Browse 17 pet-friendly vacation rentals near Pensacola Beach, FL. Book direct and save 10-15% vs Airbnb. From $60/night.">
+    <Layout title="Pensacola Vacation Rentals" description="Browse 17 pet-friendly vacation rentals near Pensacola Beach, FL. Book direct with our local team.">
       <div className="bg-white border-b border-sand-200">
         <div className="max-w-7xl mx-auto px-5 sm:px-8 lg:px-10 py-10">
           <p className="text-coral-500 text-xs uppercase tracking-[0.2em] font-semibold mb-2">Browse</p>

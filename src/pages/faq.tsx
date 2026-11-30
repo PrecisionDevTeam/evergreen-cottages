@@ -13,15 +13,15 @@ const FAQ_SECTIONS: { title: string; items: FAQItem[] }[] = [
     items: [
       {
         q: "How do I book a property?",
-        a: "Select your dates on any property page and click 'Book Now'. You can also call or text us at (510) 822-7060 to book directly.",
+        a: "Pick your dates on any property page, enter your details, add photos of your ID, a selfie and your payment card, then pay securely by card. You can also call or text us at (510) 822-7060 to book.",
       },
       {
         q: "What is the cancellation policy?",
-        a: "Free cancellation up to 7 days before check-in. Cancellations within 7 days are non-refundable. Contact us for special circumstances.",
+        a: "Firm policy: full refund if you cancel at least 30 days before check-in, 50% refund if you cancel 7 to 30 days before check-in, and no refund within 7 days of check-in. Contact us for special circumstances.",
       },
       {
         q: "Why should I book direct instead of Airbnb or VRBO?",
-        a: "You save 10-15% by avoiding platform fees. You also get direct contact with our team, faster responses, and flexible date changes.",
+        a: "You deal with our team directly: faster answers, one point of contact, and help with date changes.",
       },
       {
         q: "Do you require a deposit?",

@@ -8,7 +8,8 @@
     "postinstall": "prisma generate",
     "build": "next build",
     "start": "next start",
-    "vercel-build": "prisma generate && prisma migrate deploy && next build"
+    "vercel-build": "prisma generate && prisma migrate deploy && next build",
+    "check:booking": "rm -rf .checks && tsc --outDir .checks --rootDir src --module commonjs --target es2020 --esModuleInterop --skipLibCheck --strict src/lib/direct-booking-fulfillment.ts src/lib/id-receipts.ts && node scripts/direct-booking-checks/run.js"
   },
   "dependencies": {
     "@badrap/bar-of-progress": "^0.2.2",

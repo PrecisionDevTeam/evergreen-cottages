@@ -48,11 +48,13 @@ evergreen-cottages/
 │   │   ├── robots.txt.tsx         # robots.txt (per site)
 │   │   └── _app.tsx               # App wrapper (progress bar)
 │   │   └── api/
-│   │       ├── checkout.ts        # Stripe session for property bookings
+│   │       ├── quote.ts           # Live price for a stay (Hospitable quote, house rules)
+│   │       ├── checkout.ts        # Direct booking: re-quote, ID receipts, Stripe session (manual capture)
 │   │       ├── extension-checkout.ts  # Stripe session for stay extensions (same/other unit)
 │   │       ├── service-checkout.ts    # Stripe session for services (name + unit pre-filled from URL params; server-side date lookup from DB by unit; no email pre-fill on unauthenticated form)
 │   │       ├── shop-checkout.ts       # Stripe session for shop items (no email pre-fill on unauthenticated form)
-│   │       ├── webhook.ts         # Stripe webhook → Hostaway reservation + service/extension notifications
+│   │       ├── webhook.ts         # Stripe webhook → Hospitable manual reservation + capture (direct), legacy Hostaway, notifications
+│   │       ├── id-upload.ts       # ID / selfie / card photos → data hub, signed receipts
 │   │       ├── gift-card.ts       # Gift card purchase
 │   │       ├── validate-promo.ts  # Promo code validation
 │   │       ├── contact.ts         # Contact form submission
@@ -79,14 +81,15 @@ evergreen-cottages/
 └── .env.local                     # DATABASE_URL + Stripe keys
 ```
 
-## Booking Provider (Nov 2026)
+## Booking (Nov 29, 2026): own Stripe checkout + Hospitable manual reservations
 
-Hospitable is the channel manager. Unit pages book through **Hospitable Direct's widget**:
-- Widget codes: `src/lib/hospitable-direct.ts` (site property id → unit → Hospitable property id → widget code). `null` code → "call or text to book" card.
-- Component: `src/components/HospitableBookingWidget.tsx` (inserts the code as-is, runs its scripts, handles the `iframeHeight` resize message).
-- CSP in `next.config.js` must allow `*.hospitable.com` in `script-src`, `frame-src`, `connect-src`.
-- The old Hostaway + Stripe booking and extension flow is OFF unless `LEGACY_HOSTAWAY_BOOKING=true` (`src/lib/booking-mode.ts`). Don't re-enable it: Hostaway no longer controls availability.
-- Open gaps (photos on Hostaway S3, search/prices from the frozen calendar, extensions, My Stay): `docs/hospitable-direct-migration.md`.
+Hospitable is the channel manager and the source of truth for availability, nightly prices, fees, taxes and photos. Unit pages book with **our own Stripe checkout** and the stay is created in Hospitable as a **manual reservation** via its Public API. No Hospitable Direct widget or fee. Full notes: `docs/direct-booking.md`.
+- `src/lib/hospitable.ts` — API client (`HOSPITABLE_API_TOKEN`). `src/lib/hospitable-properties.ts` — site property id → Hospitable UUID (17 Evergreen units built in; others via `HOSPITABLE_PROPERTY_MAP`). Never guess a mapping: bookings land on that UUID.
+- `src/lib/direct-booking.ts` — rules + pricing. Hospitable quote minus Hospitable's "Service fee"; **min 2 nights, never 1**; max `DIRECT_MAX_NIGHTS` (30); Firm cancellation; Evergreen calendar fallback ($65 cleaning, $50 pet, 12.5% tax).
+- Flow: `/api/quote` → `/api/id-upload` ×3 (ID, selfie, card — required, signed receipts in `src/lib/id-receipts.ts`) → `/api/checkout` (card **authorized only**, `capture_method: manual`) → webhook / success page → `src/lib/direct-booking-fulfillment.ts` creates the reservation, then captures. Dates gone → hold released, staff alerted.
+- No `HOSPITABLE_API_TOKEN` → call-or-text card, Hostaway "from" prices, Hospitable cover photos.
+- Photos: Hostaway S3 links are dead; `src/lib/property-photos.ts` swaps in Hospitable photos (CSP + `remotePatterns` allow `assets.hospitable.com`).
+- The old Hostaway extension flow stays OFF unless `LEGACY_HOSTAWAY_BOOKING=true` (`src/lib/booking-mode.ts`). Don't re-enable it.
 
 ## Two Sites (Nov 2026)
 
@@ -120,7 +123,10 @@ This project reads from the SAME Railway Postgres database as hostaway-data-hub.
 
 ## Pricing Conventions (CRITICAL)
 
-### Hostaway Calendar Convention
+### Hospitable Calendar Convention (live — use this for bookings)
+A Hospitable calendar date is the night that **starts** that day: `2026-12-11` = night Dec 11 → Dec 12. A stay `checkIn → checkOut` uses the nights `checkIn … checkOut − 1`, so the loop is `i = 0..nights−1`. A guest may check out on another guest's check-in date. Money is in cents.
+
+### Hostaway Calendar Convention (frozen since Nov 1 — fallback only)
 Hostaway stores calendar entries where the **date key = checkout date for that night**.
 - Entry for `Apr 27` = price for the night Apr 26 → Apr 27
 - Entry for `Apr 30` = price for the night Apr 29 → Apr 30
@@ -146,7 +152,7 @@ const key = day.date instanceof Date
 ```
 
 ### Cleaning Fee
-Hardcoded `$65` for all units everywhere — do NOT read `property.cleaning_fee` from DB. Some units have stale/wrong values in that column.
+Direct bookings take fees from Hospitable's quote ($65 for Evergreen units). Elsewhere (legacy/fallback code) it's hardcoded `$65` — do NOT read `property.cleaning_fee` from DB. Some units have stale/wrong values in that column.
 
 ### Extension Discount
 5% nightly discount for extensions (same-unit and other-unit). Noah's math: Airbnb charges hosts 15.5% → keep 10% as margin/damage buffer → pass 5% to guest. Configured via data-hub admin settings (`discount_percent`); code fallback is also `5`.
@@ -239,6 +245,13 @@ HIDDEN_PROPERTY_GROUPS=            # optional, comma-separated group ids to hide
 EXTENSION_SECRET=                  # HMAC secret for extension tokens (must match data-hub)
 WEBHOOK_SECRET=                    # Bearer token for internal webhook auth
 REVALIDATE_SECRET=                 # Secret for on-demand ISR revalidation
+HOSPITABLE_API_TOKEN=              # Hospitable PAT (Read + Write): live calendar, quotes, photos, manual reservations
+HOSPITABLE_PROPERTY_MAP=           # optional JSON {"<site property id>": "<Hospitable UUID>"} for units not built in
+DIRECT_MIN_NIGHTS=                 # optional, default 2 (never below 2)
+DIRECT_MAX_NIGHTS=                 # optional, default 30
+DIRECT_DISCOUNT_PERCENT=           # optional, default 0 (% off nightly rates; taxes scale)
+ID_UPLOAD_SECRET=                  # optional, signs ID photo receipts (falls back to WEBHOOK_SECRET)
+LEGACY_HOSTAWAY_BOOKING=           # keep unset/false (old Hostaway extension flow)
 HOSTAWAY_ACCOUNT_ID=               # For live Hostaway availability check on unit-swap extensions
 HOSTAWAY_API_KEY=                  # For live Hostaway availability check on unit-swap extensions
 DATA_HUB_URL=                      # Data hub base URL (for fetching extension settings)
