@@ -41,6 +41,35 @@ export type CalendarDay = {
   price: number | null;
 };
 
+/**
+ * One night of the live Hospitable calendar, as sent to the unit page.
+ * `date` is the night that STARTS that day (Hospitable convention), unlike
+ * CalendarDay (frozen Hostaway data, keyed by the checkout date).
+ */
+export type BookingNight = {
+  date: string;
+  available: boolean;
+  /** Nightly rate in dollars, or null when Hospitable has none. */
+  price: number | null;
+  /** Minimum nights for a stay starting this night (0 = none set). */
+  minStay: number;
+  closedForCheckin: boolean;
+  closedForCheckout: boolean;
+};
+
+/** Price breakdown from /api/quote (see src/lib/direct-booking.ts toPublicQuote). */
+export type BookingQuote = {
+  checkIn: string;
+  checkOut: string;
+  nights: number;
+  adults: number;
+  children: number;
+  pets: number;
+  nightlyAvgCents: number;
+  lines: { label: string; amountCents: number; detail?: string }[];
+  totalCents: number;
+};
+
 export type StayData = {
   reservation: any;
   property: any;

@@ -1,5 +1,6 @@
 import Link from "next/link";
 import Head from "next/head";
+import { SITE } from "../lib/site";
 
 type Crumb = {
   label: string;
@@ -20,7 +21,7 @@ export default function Breadcrumbs({ items }: Props) {
       "@type": "ListItem",
       position: i + 1,
       name: crumb.label,
-      ...(crumb.href ? { item: `https://www.evergreencottagespensacola.com${crumb.href}` } : {}),
+      ...(crumb.href ? { item: `${SITE.origin}${crumb.href}` } : {}),
     })),
   };
 

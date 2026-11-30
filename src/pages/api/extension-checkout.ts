@@ -1,12 +1,11 @@
 import { NextApiRequest, NextApiResponse } from "next";
-import Stripe from "stripe";
+import { getGroup, groupForProperty } from "../../lib/property-groups";
+import { getStripe } from "../../lib/stripe-accounts";
 import * as crypto from "crypto";
 import { getProperty, prisma } from "../../lib/db";
 import { verifyOrigin, rateLimit } from "../../lib/api-security";
 import { isLegacyHostawayBookingEnabled, EXTENSIONS_PAUSED_MESSAGE } from "../../lib/booking-mode";
 
-// @ts-ignore
-const stripe = new Stripe(process.env.STRIPE_API_KEY || "");
 
 /**
  * Extension checkout — Stripe session for stay extensions.
@@ -225,6 +224,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       });
     }
 
+    // Legacy flow (Pensacola only): charge the account that owns the unit.
+    const stripeAccount = getGroup(groupForProperty(property)).stripeAccount;
+    // Untyped on purpose, as before: this legacy call passes params newer than the SDK types.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const stripe: any = getStripe(stripeAccount);
     const session = await stripe.checkout.sessions.create({
       payment_method_types: ["card"],
       mode: "payment",
@@ -257,7 +261,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         originalReservationId: String(decoded.reservationId),
         ...(verifiedNightlyPrice != null ? { nightly_price_override: String(verifiedNightlyPrice) } : {}),
       },
-      success_url: `https://www.evergreencottagespensacola.com/booking/success?session_id={CHECKOUT_SESSION_ID}`,
+      success_url: `https://www.evergreencottagespensacola.com/booking/success?session_id={CHECKOUT_SESSION_ID}&acct=${stripeAccount}`,
       cancel_url: `https://www.evergreencottagespensacola.com/extend/${token}`,
     });
 

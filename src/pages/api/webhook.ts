@@ -1,14 +1,11 @@
 import { NextApiRequest, NextApiResponse } from "next";
-import Stripe from "stripe";
 import { buffer } from "micro";
 import { prisma } from "../../lib/db";
 import { getItemById } from "../../lib/shop-catalog";
+import { constructWebhookEvent, getStripe } from "../../lib/stripe-accounts";
+import { fulfillDirectBooking } from "../../lib/direct-booking-fulfillment";
 import "../../lib/config";
 
-// @ts-ignore
-const stripe = new Stripe(process.env.STRIPE_API_KEY || "");
-
-const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET || "";
 const HOSTAWAY_API = "https://api.hostaway.com/v1";
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -104,30 +101,56 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
 
   const sig = req.headers["stripe-signature"] as string;
-  if (!sig || !webhookSecret) {
-    return res.status(400).json({ error: "Missing signature or webhook secret" });
+  if (!sig) {
+    return res.status(400).json({ error: "Missing signature" });
   }
 
-  let event: any;
+  // Each Stripe account (Pensacola Ventures, Precision) signs with its own
+  // secret; constructWebhookEvent tries each one and tells us which matched.
+  let verified: ReturnType<typeof constructWebhookEvent> = null;
   try {
     const buf = await buffer(req);
-    event = stripe.webhooks.constructEvent(buf.toString(), sig, webhookSecret);
+    verified = constructWebhookEvent(buf.toString(), sig);
   } catch {
+    verified = null;
+  }
+  if (!verified) {
     return res.status(400).json({ error: "Invalid signature" });
   }
+  const { event, account } = verified;
+  const stripe = getStripe(account);
 
   if (event.type === "checkout.session.completed") {
     // Retrieve full session — event payload often lacks customer_details
-    const rawSession = event.data.object;
-    const session = await stripe.checkout.sessions.retrieve(rawSession.id, {
+    const rawSession = event.data.object as { id: string };
+    // Typed loosely on purpose: the handlers below read optional fields the
+    // same way they did before the two-account change.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const session: any = await stripe.checkout.sessions.retrieve(rawSession.id, {
       expand: ["customer_details"],
     });
     const meta = session.metadata || {};
+
+    // Direct bookings are card holds (manual capture), so the session reads
+    // "unpaid" until the reservation exists and the hold is captured.
+    if (meta.type === "direct_booking") {
+      try {
+        const result = await fulfillDirectBooking(session, account);
+        return res.status(result.status).json(result.body);
+      } catch (err) {
+        console.error("DIRECT_BOOKING_FAILED:", JSON.stringify({
+          sessionId: session.id,
+          error: err instanceof Error ? err.message : "Unknown error",
+        }));
+        return res.status(500).json({ error: "Direct booking failed — will retry" });
+      }
+    }
 
     if (session.payment_status === "paid") {
       // Log payment (no PII — only operational data)
       console.log("STRIPE_PAYMENT:", JSON.stringify({
         sessionId: session.id,
+        stripeAccount: account,
         amount: (session.amount_total || 0) / 100,
         propertyName: meta.propertyName || null,
         checkIn: meta.checkIn || null,

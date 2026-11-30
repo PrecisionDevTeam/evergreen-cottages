@@ -5,25 +5,35 @@ import Image from "next/image";
 import Link from "next/link";
 import { useState, useMemo, useEffect, useRef } from "react";
 import Layout from "../../components/Layout";
-import AvailabilityCalendar from "../../components/AvailabilityCalendar";
-import HospitableBookingWidget from "../../components/HospitableBookingWidget";
-import { getPropertyWithOverride, getCalendar, getPropertyReviews, getTotalGuestCounts, getAvailableNightsThisMonth, getLastBookedMap } from "../../lib/db";
-import { isLegacyHostawayBookingEnabled } from "../../lib/booking-mode";
-import { getHospitableWidget } from "../../lib/hospitable-direct";
-import { Property, CalendarDay, Review } from "../../types";
+import DirectBookingCard, { CallToBookCard } from "../../components/DirectBookingCard";
+import { getPropertyWithOverride, getPropertyReviews, getTotalGuestCounts, getAvailableNightsThisMonth, getLastBookedMap, getHiddenGroups } from "../../lib/db";
+import { getGroup, groupForProperty } from "../../lib/property-groups";
+import { SITE, SITES } from "../../lib/site";
+import { addDays, getCalendar as getHospitableCalendar } from "../../lib/hospitable";
+import { getHospitableUnit } from "../../lib/hospitable-properties";
+import { BOOKING_WINDOW_DAYS, DIRECT_MAX_NIGHTS, DIRECT_MIN_NIGHTS, isDirectBookable } from "../../lib/direct-booking";
+import { Property, Review, BookingNight } from "../../types";
 import { useRecentlyViewed } from "../../lib/localStorage";
 import Breadcrumbs from "../../components/Breadcrumbs";
 
 type Props = {
   property: Property & { knowledgeMap: Record<string, string | null> };
-  calendar: CalendarDay[];
   reviews: Review[];
   totalGuests: number;
   availableNightsThisMonth: number | null;
   lastBooked: string | null;
-  /** "hospitable" = Hospitable Direct widget; "legacy" = old Hostaway + Stripe flow (off by default). */
-  bookingMode: "hospitable" | "legacy";
-  hospitableWidgetCode: string | null;
+  /**
+   * "direct" = our own checkout against Hospitable's live calendar
+   * (src/lib/direct-booking.ts); "call" = unit not bookable online (not mapped
+   * to Hospitable, no HOSPITABLE_API_TOKEN, or Hospitable unreachable).
+   */
+  bookingMode: "direct" | "call";
+  /** Live Hospitable calendar (direct mode only). */
+  nights: BookingNight[];
+  minNights: number;
+  maxNights: number;
+  /** Property group (src/lib/property-groups.ts); "pensacola" = Evergreen. */
+  group: string;
 };
 
 function stripEmojis(text: string): string {
@@ -157,18 +167,13 @@ function AmenitiesSection({ amenityList, expanded, onToggle }: { amenityList: st
   );
 }
 
-const PropertyDetail = ({ property, calendar, reviews, totalGuests, availableNightsThisMonth, lastBooked, bookingMode, hospitableWidgetCode }: Props) => {
-  const useHospitable = bookingMode === "hospitable";
+const PropertyDetail = ({ property, reviews, totalGuests, availableNightsThisMonth, lastBooked, bookingMode, nights, minNights, maxNights, group }: Props) => {
+  const isPensacola = group === "pensacola";
   const [currentImage, setCurrentImage] = useState(0);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [descExpanded, setDescExpanded] = useState(false);
   const [amenitiesExpanded, setAmenitiesExpanded] = useState(false);
   const [reviewsExpanded, setReviewsExpanded] = useState(false);
-  const [checkIn, setCheckIn] = useState("");
-  const [checkOut, setCheckOut] = useState("");
-  const [guests, setGuests] = useState(1);
-  const [occasion, setOccasion] = useState("");
-  const [guestName, setGuestName] = useState("");
 
   const calendarRef = useRef<HTMLDivElement>(null);
   const router = useRouter();
@@ -178,71 +183,15 @@ const PropertyDetail = ({ property, calendar, reviews, totalGuests, availableNig
     addViewed(property);
   }, [property.id, addViewed]);
 
-  // Pre-fill dates when arriving from the availability search.
-  useEffect(() => {
-    if (!router.isReady) return;
-    const qCi = typeof router.query.checkIn === "string" ? router.query.checkIn : "";
-    const qCo = typeof router.query.checkOut === "string" ? router.query.checkOut : "";
-    const qG = typeof router.query.guests === "string" ? parseInt(router.query.guests, 10) : 0;
-    const dateRe = /^\d{4}-\d{2}-\d{2}$/;
-    if (dateRe.test(qCi) && dateRe.test(qCo) && qCo > qCi) {
-      setCheckIn(qCi);
-      setCheckOut(qCo);
-      if (qG > 0) setGuests(Math.min(qG, property.person_capacity || 2));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [router.isReady]);
+  // Dates from the availability search (?checkIn=&checkOut=&guests=).
+  const queryCheckIn = typeof router.query.checkIn === "string" ? router.query.checkIn : undefined;
+  const queryCheckOut = typeof router.query.checkOut === "string" ? router.query.checkOut : undefined;
+  const queryGuests = typeof router.query.guests === "string" ? parseInt(router.query.guests, 10) || undefined : undefined;
 
   const otherRecent = recentlyViewed.filter((r) => r.id !== property.id);
 
   const images = property.images || [];
 
-  // Build calendar price lookup
-  const calendarPrices = useMemo(() => {
-    const map: Record<string, number> = {};
-    for (const day of calendar) {
-      if (day.date && day.price) {
-        map[day.date.split("T")[0]] = day.price;
-      }
-    }
-    return map;
-  }, [calendar]);
-
-  // Calculate price using actual calendar rates per night
-  const priceCalc = useMemo(() => {
-    if (!checkIn || !checkOut) return null;
-    const start = new Date(checkIn);
-    const end = new Date(checkOut);
-    const nights = Math.ceil((end.getTime() - start.getTime()) / 86400000);
-    if (nights <= 0) return null;
-    const fallback = property.base_price || 65;
-    const cleaning = 65;
-
-    // Calendar convention: entry date = checkout date for that night.
-    // Loop i=1..nights so keys run checkIn+1..checkOut inclusive.
-    let subtotal = 0;
-    for (let i = 1; i <= nights; i++) {
-      const d = new Date(start);
-      d.setDate(d.getDate() + i);
-      const key = d.toISOString().split("T")[0];
-      subtotal += calendarPrices[key] || fallback;
-    }
-    const nightly = Math.round(subtotal / nights);
-    const total = subtotal + cleaning;
-    return { nights, nightly, cleaning, subtotal, total };
-  }, [checkIn, checkOut, calendarPrices, property.base_price]);
-
-  // Blocked dates
-  const blockedDates = useMemo(() => {
-    return new Set(
-      calendar
-        .filter((d) => !d.is_available)
-        .map((d) => d.date?.split("T")[0])
-        .filter(Boolean)
-    );
-  }, [calendar]);
-
-  const today = new Date().toISOString().split("T")[0];
   const [copied, setCopied] = useState(false);
 
   const handleShare = async () => {
@@ -265,66 +214,10 @@ const PropertyDetail = ({ property, calendar, reviews, totalGuests, availableNig
     }
   };
 
-  const [bookingLoading, setBookingLoading] = useState(false);
-  const [promoCode, setPromoCode] = useState("");
-  const [promoResult, setPromoResult] = useState<{ promoId: string; name: string; discount: { type: string; value: number } } | null>(null);
-  const [promoError, setPromoError] = useState("");
-
-  const handleApplyPromo = async () => {
-    if (!promoCode.trim()) return;
-    setPromoError("");
-    try {
-      const res = await fetch("/api/validate-promo", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: promoCode }),
-      });
-      const data = await res.json();
-      if (data.valid) {
-        setPromoResult(data);
-      } else {
-        setPromoError(data.error || "Invalid code");
-        setPromoResult(null);
-      }
-    } catch {
-      setPromoError("Could not validate code");
-    }
-  };
-
-  const handleBookNow = async () => {
-    if (!checkIn || !checkOut || bookingLoading) return;
-    setBookingLoading(true);
-    try {
-      const res = await fetch("/api/checkout", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          propertyId: property.id,
-          checkIn,
-          checkOut,
-          guests,
-          guestName: guestName.trim() || undefined,
-          occasion: occasion || undefined,
-          promoId: promoResult?.promoId || undefined,
-        }),
-      });
-      const data = await res.json();
-      if (data.url) {
-        window.location.href = data.url;
-      } else {
-        throw new Error(data.error || "Checkout failed");
-      }
-    } catch (err) {
-      setBookingLoading(false);
-      const message = err instanceof Error ? err.message : "Something went wrong";
-      toast.error(`Booking error: ${message}. Please call (510) 822-7060 to book.`);
-    }
-  };
-
   return (
     <Layout
-      title={`${property.name} — Pensacola Vacation Rental`}
-      description={`${property.name} — from $${property.base_price || 65}/night in Pensacola, FL. ${property.person_capacity || 2} guests, ${property.bathrooms_number || 1} bath${property.pets_allowed ? ", pets welcome" : ""}. Book direct and save 10-15%.`}
+      title={`${property.name} — ${property.city || "Pensacola"} Vacation Rental`}
+      description={`${property.name} — from $${property.base_price || 65}/night in ${property.city || "Pensacola"}, ${property.state || "FL"}. ${property.person_capacity || 2} guests, ${property.bathrooms_number || 1} bath${property.pets_allowed ? ", pets welcome" : ""}. Book direct with our team.`}
       schema={(() => {
         const avgRating = reviews.length > 0
           ? reviews.reduce((sum, r) => sum + (r.rating || 0), 0) / reviews.length
@@ -336,10 +229,10 @@ const PropertyDetail = ({ property, calendar, reviews, totalGuests, availableNig
           description: property.description ? stripEmojis(property.description).slice(0, 300) : undefined,
           address: {
             "@type": "PostalAddress",
-            streetAddress: property.address || "3801 Mobile Highway",
-            addressLocality: "Pensacola",
-            addressRegion: "FL",
-            postalCode: "32505",
+            streetAddress: property.address || (isPensacola ? "3801 Mobile Highway" : undefined),
+            addressLocality: property.city || (isPensacola ? "Pensacola" : undefined),
+            addressRegion: property.state || (isPensacola ? "FL" : undefined),
+            postalCode: property.zipcode || (isPensacola ? "32505" : undefined),
             addressCountry: "US",
           },
           ...(property.lat && property.lng ? {
@@ -348,7 +241,7 @@ const PropertyDetail = ({ property, calendar, reviews, totalGuests, availableNig
           image: images[0] || undefined,
           priceRange: `$${property.base_price || 65}/night`,
           telephone: "+15108227060",
-          url: `https://www.evergreencottagespensacola.com/properties/${property.id}`,
+          url: `${SITE.origin}/properties/${property.id}`,
           ...(avgRating > 0 ? {
             aggregateRating: {
               "@type": "AggregateRating",
@@ -585,10 +478,11 @@ const PropertyDetail = ({ property, calendar, reviews, totalGuests, availableNig
                   />
                 </div>
                 <p className="text-xs text-sand-400 mt-2">
-                  {property.address || "3801 Mobile Highway, Pensacola, FL 32505"}
+                  {property.address || (isPensacola ? "3801 Mobile Highway, Pensacola, FL 32505" : [property.city, property.state].filter(Boolean).join(", "))}
                 </p>
 
-                {/* Nearby places */}
+                {/* Nearby places (Pensacola units only) */}
+                {isPensacola && (
                 <div className="mt-4 grid grid-cols-2 gap-2">
                   {[
                     { name: "Pensacola Beach", dist: "20 min", icon: "M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" },
@@ -607,9 +501,12 @@ const PropertyDetail = ({ property, calendar, reviews, totalGuests, availableNig
                     </div>
                   ))}
                 </div>
+                )}
+                {isPensacola && (
                 <Link href="/guide" className="text-ocean-500 text-xs font-medium hover:text-coral-500 transition-colors mt-3 inline-block">
                   View full area guide &rarr;
                 </Link>
+                )}
               </div>
             )}
 
@@ -696,7 +593,7 @@ const PropertyDetail = ({ property, calendar, reviews, totalGuests, availableNig
                   <svg className="w-4 h-4 text-ocean-500 mt-0.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
                   </svg>
-                  <span><strong>Save 10-15%</strong> — no Airbnb or VRBO service fees</span>
+                  <span><strong>Book with us directly</strong> — no booking platform in the middle</span>
                 </div>
                 <div className="flex items-start gap-2">
                   <svg className="w-4 h-4 text-ocean-500 mt-0.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -715,210 +612,32 @@ const PropertyDetail = ({ property, calendar, reviews, totalGuests, availableNig
 
             {/* Cancellation */}
             <div className="mb-8 p-6 bg-evergreen-50 rounded-xl">
-              <h3 className="font-semibold text-evergreen-800 mb-1">Flexible Cancellation</h3>
-              <p className="text-sm text-evergreen-700">Free cancellation up to 7 days before check-in.</p>
+              <h3 className="font-semibold text-evergreen-800 mb-1">Firm Cancellation Policy</h3>
+              <p className="text-sm text-evergreen-700">Full refund if you cancel at least 30 days before check-in. 50% refund if you cancel 7–30 days before check-in. No refund within 7 days of check-in.</p>
             </div>
           </div>
 
           {/* Right — Booking Card */}
           <div className="lg:col-span-1">
-            {useHospitable ? (
-            <div ref={calendarRef} id="book" className="bg-white border border-sand-200 rounded-2xl p-4 shadow-sm scroll-mt-24">
-              <h2 className="text-lg font-semibold text-ocean-600 mb-1 font-serif">Check availability &amp; book</h2>
-              <p className="text-xs text-sand-400 mb-3">Live prices and availability. Secure checkout.</p>
-              <HospitableBookingWidget widgetCode={hospitableWidgetCode} />
-              <div className="mt-4 pt-4 border-t border-sand-100">
-                <a
-                  href="tel:+15108227060"
-                  className="flex items-center justify-center text-sm text-ocean-500 font-medium hover:text-coral-500 transition-colors"
-                >
-                  <svg className="w-4 h-4 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
-                  </svg>
-                  Questions? Call or text (510) 822-7060
-                </a>
-              </div>
-            </div>
-            ) : (
-            <div ref={calendarRef} className="bg-white border border-sand-200 rounded-2xl p-5 sticky top-24 shadow-sm">
-              <div className="text-2xl font-bold text-ocean-500 mb-0.5 font-serif">
-                {priceCalc
-                  ? <>${Math.round(priceCalc.nightly)}<span className="text-base font-normal text-sand-400">/night</span></>
-                  : <><span className="text-base font-normal text-sand-400">from </span>${property.base_price || 65}<span className="text-base font-normal text-sand-400">/night</span></>
-                }
-              </div>
-              <p className="text-xs text-sand-400 mb-4">+ $65 cleaning fee</p>
-
-              {/* Calendar */}
-              <AvailabilityCalendar
-                calendar={calendar}
-                checkIn={checkIn}
-                checkOut={checkOut}
-                onDateSelect={(date) => {
-                  if (!checkIn || (checkIn && checkOut)) {
-                    setCheckIn(date);
-                    setCheckOut("");
-                  } else {
-                    if (date > checkIn) {
-                      const hasBlockedInRange = Array.from(blockedDates).some(
-                        (d) => d && d > checkIn && d < date
-                      );
-                      if (hasBlockedInRange) {
-                        setCheckIn(date);
-                        setCheckOut("");
-                      } else {
-                        setCheckOut(date);
-                      }
-                    } else {
-                      setCheckIn(date);
-                      setCheckOut("");
-                    }
-                  }
-                }}
+            {bookingMode === "direct" ? (
+              <DirectBookingCard
+                ref={calendarRef}
+                propertyId={property.id}
+                propertyName={property.name}
+                maxGuests={property.person_capacity || 2}
+                petsAllowed={Boolean(property.pets_allowed)}
+                nights={nights}
+                minNights={minNights}
+                maxNights={maxNights}
+                fromPrice={property.base_price}
+                initialCheckIn={queryCheckIn}
+                initialCheckOut={queryCheckOut}
+                initialGuests={queryGuests}
               />
-
-              {/* Dates + Guests — compact row */}
-              {(checkIn || checkOut) && (
-                <div className="flex gap-2 mb-2 text-xs">
-                  <div className={`flex-1 rounded-lg p-2 border ${checkIn ? "border-ocean-500 bg-ocean-50" : "border-sand-200"}`}>
-                    <div className="text-sand-400 text-[10px]">Check-in</div>
-                    <div className="font-medium text-ocean-600">{checkIn ? new Date(checkIn + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "Select"}</div>
-                  </div>
-                  <div className={`flex-1 rounded-lg p-2 border ${checkOut ? "border-ocean-500 bg-ocean-50" : "border-sand-200"}`}>
-                    <div className="text-sand-400 text-[10px]">Check-out</div>
-                    <div className="font-medium text-ocean-600">{checkOut ? new Date(checkOut + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "Select"}</div>
-                  </div>
-                  <select
-                    value={guests}
-                    onChange={(e) => setGuests(parseInt(e.target.value))}
-                    className="w-20 border border-sand-200 rounded-lg px-2 py-1 text-xs text-sand-600 bg-sand-50 focus:ring-2 focus:ring-ocean-500 outline-none"
-                    aria-label="Number of guests"
-                  >
-                    {Array.from({ length: property.person_capacity || 2 }, (_, i) => (
-                      <option key={i + 1} value={i + 1}>{i + 1} {i === 0 ? "guest" : "guests"}</option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              {/* Price breakdown + Book Now */}
-              {priceCalc && (
-                <div className="border-t border-sand-100 pt-2 mb-3 space-y-1.5 text-sm">
-                  <div className="flex justify-between text-sand-500 text-xs">
-                    <span>${priceCalc.nightly} x {priceCalc.nights} night{priceCalc.nights > 1 ? "s" : ""}</span>
-                    <span>${priceCalc.subtotal}</span>
-                  </div>
-                  <div className="flex justify-between text-sand-500 text-xs">
-                    <span>Cleaning fee</span>
-                    <span>${priceCalc.cleaning}</span>
-                  </div>
-                  <div className="flex justify-between font-semibold text-ocean-500 pt-1.5 border-t border-sand-100">
-                    <span>Total</span>
-                    <span>${priceCalc.total}</span>
-                  </div>
-                </div>
-              )}
-
-              {/* Promo code — collapsible */}
-              {priceCalc && (
-                <div className="mb-3">
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={promoCode}
-                      onChange={(e) => { setPromoCode(e.target.value.toUpperCase()); setPromoError(""); }}
-                      placeholder="Promo code"
-                      className="flex-1 border border-sand-200 rounded-lg px-3 py-1.5 text-xs bg-sand-50 focus:ring-2 focus:ring-ocean-500 focus:border-ocean-500 outline-none"
-                      aria-label="Promo code"
-                    />
-                    <button
-                      onClick={handleApplyPromo}
-                      className="px-3 py-1.5 text-xs font-medium text-ocean-500 border border-ocean-500 rounded-lg hover:bg-ocean-50 transition-colors"
-                    >
-                      Apply
-                    </button>
-                  </div>
-                  {promoResult && (
-                    <p className="text-xs text-evergreen-600 mt-1">
-                      {promoResult.name} — {promoResult.discount.type === "percent" ? `${promoResult.discount.value}% off` : `$${promoResult.discount.value} off`}
-                    </p>
-                  )}
-                  {promoError && <p className="text-xs text-coral-500 mt-1">{promoError}</p>}
-                </div>
-              )}
-
-              {/* Guest name */}
-              {priceCalc && (
-                <div className="mb-3">
-                  <label className="block text-xs text-sand-400 mb-1">Your full name</label>
-                  <input
-                    type="text"
-                    value={guestName}
-                    onChange={(e) => setGuestName(e.target.value)}
-                    placeholder="First and last name"
-                    maxLength={100}
-                    className="w-full border border-sand-200 rounded-lg px-3 py-2 text-sm text-sand-800 bg-sand-50 focus:ring-2 focus:ring-ocean-500 outline-none"
-                    autoComplete="name"
-                  />
-                </div>
-              )}
-
-              {/* Special occasion (optional) */}
-              {priceCalc && (
-                <div className="mb-3">
-                  <label className="block text-xs text-sand-400 mb-1">Celebrating something? (optional)</label>
-                  <select
-                    value={occasion}
-                    onChange={(e) => setOccasion(e.target.value)}
-                    className="w-full border border-sand-200 rounded-lg px-3 py-2 text-sm text-sand-600 bg-sand-50 focus:ring-2 focus:ring-ocean-500 outline-none"
-                  >
-                    <option value="">Just a getaway</option>
-                    <option value="birthday">Birthday</option>
-                    <option value="anniversary">Anniversary</option>
-                    <option value="honeymoon">Honeymoon</option>
-                    <option value="graduation">Graduation</option>
-                    <option value="family_reunion">Family Reunion</option>
-                    <option value="babymoon">Babymoon</option>
-                    <option value="girls_trip">Girls Trip</option>
-                    <option value="guys_trip">Guys Trip</option>
-                    <option value="retirement">Retirement</option>
-                    <option value="other">Other celebration</option>
-                  </select>
-                </div>
-              )}
-
-              {/* Savings callout — above Book Now */}
-              {priceCalc && (
-                <div className="bg-evergreen-50 text-evergreen-700 text-xs font-medium text-center py-2 px-3 rounded-lg mb-3">
-                  You save ${Math.round(priceCalc.total * 0.15)} by booking direct (vs Airbnb fees)
-                </div>
-              )}
-
-              <button
-                onClick={handleBookNow}
-                disabled={!checkIn || !checkOut || bookingLoading}
-                className={`w-full py-3.5 rounded-xl font-semibold transition-colors mb-2 ${
-                  checkIn && checkOut && !bookingLoading
-                    ? "bg-ocean-500 text-white hover:bg-ocean-600 cursor-pointer"
-                    : "bg-sand-200 text-sand-400 cursor-not-allowed"
-                }`}
-              >
-                {bookingLoading ? "Redirecting to payment..." : priceCalc ? `Book Now — $${priceCalc.total}` : "Select dates to book"}
-              </button>
-              {!priceCalc && <p className="text-center text-xs text-sand-400">Book direct &amp; save 10-15% vs Airbnb</p>}
-
-              <div className="mt-4 pt-4 border-t border-sand-100">
-                <a
-                  href="tel:+15108227060"
-                  className="flex items-center justify-center text-sm text-ocean-500 font-medium hover:text-coral-500 transition-colors"
-                >
-                  <svg className="w-4 h-4 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
-                  </svg>
-                  Call or text (510) 822-7060
-                </a>
+            ) : (
+              <div ref={calendarRef} id="book" className="scroll-mt-24">
+                <CallToBookCard fromPrice={property.base_price} />
               </div>
-            </div>
             )}
           </div>
         </div>
@@ -945,50 +664,31 @@ const PropertyDetail = ({ property, calendar, reviews, totalGuests, availableNig
       )}
 
       {/* Mobile sticky booking bar */}
-      {useHospitable ? (
-      <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-sand-200 px-4 py-3 flex items-center justify-between lg:hidden z-40 shadow-[0_-2px_10px_rgba(0,0,0,0.08)]">
-        <div className="text-sm font-medium text-ocean-600">Book direct</div>
-        <button
-          onClick={() => calendarRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}
-          className="px-6 py-2.5 rounded-xl font-semibold text-sm transition-colors bg-ocean-500 text-white hover:bg-ocean-600"
-        >
-          Check availability
-        </button>
-      </div>
-      ) : (
       <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-sand-200 px-4 py-3 flex items-center justify-between lg:hidden z-40 shadow-[0_-2px_10px_rgba(0,0,0,0.08)]">
         <div>
-          {priceCalc ? (
+          {property.base_price ? (
             <>
-              <span className="text-lg font-bold text-ocean-500 font-serif">${Math.round(priceCalc.nightly)}</span>
+              <span className="text-sand-400 text-xs">from </span>
+              <span className="text-lg font-bold text-ocean-500 font-serif">${property.base_price}</span>
               <span className="text-sand-400 text-sm">/night</span>
             </>
           ) : (
-            <>
-              <span className="text-sand-400 text-xs">from </span>
-              <span className="text-lg font-bold text-ocean-500 font-serif">${property.base_price || 65}</span>
-              <span className="text-sand-400 text-sm">/night</span>
-            </>
+            <span className="text-sm font-medium text-ocean-600">Book direct</span>
           )}
         </div>
-        <button
-          onClick={() => {
-            if (!checkIn || !checkOut) {
-              calendarRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-            } else {
-              handleBookNow();
-            }
-          }}
-          className={`px-6 py-2.5 rounded-xl font-semibold text-sm transition-colors ${
-            checkIn && checkOut
-              ? "bg-ocean-500 text-white hover:bg-ocean-600"
-              : "bg-ocean-500 text-white hover:bg-ocean-600"
-          }`}
-        >
-          {bookingLoading ? "Processing..." : priceCalc ? `Book — $${priceCalc.total}` : "Select dates"}
-        </button>
+        {bookingMode === "direct" ? (
+          <button
+            onClick={() => calendarRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}
+            className="px-6 py-2.5 rounded-xl font-semibold text-sm transition-colors bg-ocean-500 text-white hover:bg-ocean-600"
+          >
+            Check availability
+          </button>
+        ) : (
+          <a href="tel:+15108227060" className="px-6 py-2.5 rounded-xl font-semibold text-sm bg-ocean-500 text-white hover:bg-ocean-600">
+            Call to book
+          </a>
+        )}
       </div>
-      )}
     </Layout>
   );
 };
@@ -1002,13 +702,39 @@ export const getServerSideProps: GetServerSideProps = async ({ params }) => {
   const property = await getPropertyWithOverride(id);
   if (!property) return { notFound: true };
 
-  // Hospitable Direct is the default. The legacy calendar is only loaded for
-  // the old Hostaway checkout, which is off unless LEGACY_HOSTAWAY_BOOKING=true.
-  const legacyBooking = isLegacyHostawayBookingEnabled();
-  const widget = legacyBooking ? null : getHospitableWidget(id);
+  // Each group's unit pages live on one site; hidden groups 404 everywhere.
+  const group = groupForProperty(property);
+  if ((await getHiddenGroups()).has(group)) return { notFound: true };
+  const groupSite = getGroup(group).site;
+  if (groupSite !== SITE.id && SITES[groupSite].live) {
+    return { redirect: { destination: `${SITES[groupSite].origin}/properties/${id}`, permanent: false } };
+  }
 
-  const [calendar, reviews, guestCounts, availableNights, lastBookedMap] = await Promise.all([
-    legacyBooking ? getCalendar(property.hostaway_property_id, 365).catch(() => []) : Promise.resolve([]),
+  // Direct booking needs the unit mapped to Hospitable and HOSPITABLE_API_TOKEN set;
+  // otherwise (or if Hospitable can't be reached) the page shows the call card.
+  const unit = getHospitableUnit(id);
+  let bookingMode: Props["bookingMode"] = "call";
+  let nights: BookingNight[] = [];
+  if (unit && isDirectBookable(id)) {
+    try {
+      // Start a day back so every US time zone's "today" is included.
+      const start = addDays(new Date().toISOString().slice(0, 10), -1);
+      const calendar = await getHospitableCalendar(unit.hospitablePropertyId, start, addDays(start, BOOKING_WINDOW_DAYS + 2), { timeoutMs: 8000 });
+      nights = calendar.map((n) => ({
+        date: n.date,
+        available: n.available,
+        price: n.priceCents !== null ? n.priceCents / 100 : null,
+        minStay: n.minStay,
+        closedForCheckin: n.closedForCheckin,
+        closedForCheckout: n.closedForCheckout,
+      }));
+      bookingMode = nights.length > 0 ? "direct" : "call";
+    } catch (err) {
+      console.error("UNIT_PAGE_CALENDAR_FAILED:", id, err instanceof Error ? err.message : err);
+    }
+  }
+
+  const [reviews, guestCounts, availableNights, lastBookedMap] = await Promise.all([
     getPropertyReviews(property.hostaway_property_id, 6).catch(() => []),
     getTotalGuestCounts().catch(() => ({})),
     getAvailableNightsThisMonth().catch(() => ({})),
@@ -1022,13 +748,15 @@ export const getServerSideProps: GetServerSideProps = async ({ params }) => {
   return {
     props: {
       property: JSON.parse(JSON.stringify({ ...property, knowledgeMap: undefined, knowledge: undefined })),
-      calendar: JSON.parse(JSON.stringify(calendar)),
       reviews: JSON.parse(JSON.stringify(reviews)),
       totalGuests: (guestCounts as Record<number, number>)[id] || 0,
       availableNightsThisMonth: availNights,
       lastBooked: (lastBookedMap as Record<number, string>)[id] || null,
-      bookingMode: legacyBooking ? "legacy" : "hospitable",
-      hospitableWidgetCode: widget?.widgetCode ?? null,
+      bookingMode,
+      nights,
+      minNights: DIRECT_MIN_NIGHTS,
+      maxNights: DIRECT_MAX_NIGHTS,
+      group,
     },
   };
 };

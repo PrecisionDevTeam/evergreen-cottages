@@ -1,24 +1,22 @@
 import { GetServerSideProps } from "next";
-import { getProperties } from "../lib/db";
+import { getGroupedProperties } from "../lib/db";
+import { SITE } from "../lib/site";
 
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "https://www.evergreencottagespensacola.com";
+// Each site lists only its own pages and unit pages (hidden groups and hidden
+// units are left out). Origins are hardcoded per site in src/lib/site.ts.
+const STATIC_PAGES: Record<typeof SITE.id, string[]> = {
+  evergreen: ["", "/properties", "/services", "/about", "/contact", "/faq", "/gallery"],
+  precision: ["", "/properties", "/contact"],
+};
 
 function Sitemap() {
   return null;
 }
 
 export const getServerSideProps: GetServerSideProps = async ({ res }) => {
-  const properties = await getProperties("Pensacola");
+  const properties = await getGroupedProperties({ site: SITE.id });
 
-  const staticPages = [
-    "",
-    "/properties",
-    "/services",
-    "/about",
-    "/contact",
-    "/faq",
-    "/gallery",
-  ];
+  const staticPages = STATIC_PAGES[SITE.id];
 
   const propertyPages = properties.map(
     (p) => `/properties/${p.id}`
@@ -32,7 +30,7 @@ export const getServerSideProps: GetServerSideProps = async ({ res }) => {
 ${allPages
   .map(
     (path) => `  <url>
-    <loc>${SITE_URL}${path}</loc>
+    <loc>${SITE.origin}${path}</loc>
     <lastmod>${today}</lastmod>
     <changefreq>${path === "" ? "weekly" : path.startsWith("/properties/") ? "daily" : "monthly"}</changefreq>
     <priority>${path === "" ? "1.0" : path === "/properties" ? "0.9" : path.startsWith("/properties/") ? "0.8" : "0.6"}</priority>

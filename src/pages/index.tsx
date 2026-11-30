@@ -3,7 +3,10 @@ import { useRouter } from "next/router";
 import { useState } from "react";
 import Layout from "../components/Layout";
 import PropertyCard from "../components/PropertyCard";
-import { getPropertiesWithOverrides, getReviews, getWebsiteContent } from "../lib/db";
+import PrecisionHome, { HomeGroup } from "../components/PrecisionHome";
+import { getPropertiesWithOverrides, getReviews, getWebsiteContent, getGroupedProperties } from "../lib/db";
+import { PROPERTY_GROUPS } from "../lib/property-groups";
+import { SITE } from "../lib/site";
 import { Property, Review } from "../types";
 
 const todayKey = () => new Date().toISOString().split("T")[0];
@@ -102,7 +105,7 @@ const Home = ({ properties, reviews, reviewCount, avgRating, hero }: Props) => {
   return (
     <Layout
       dark
-      description="17 professionally managed vacation rentals in Pensacola, Florida. Book direct and save 10-15%."
+      description="17 professionally managed vacation rentals in Pensacola, Florida. Book direct with our local team."
       schema={{
         "@context": "https://schema.org",
         "@type": "LodgingBusiness",
@@ -149,7 +152,7 @@ const Home = ({ properties, reviews, reviewCount, avgRating, hero }: Props) => {
               {hero.headline || <>Pensacola Beach<br />Vacation Rentals</>}
             </h1>
             <p className="text-lg text-white/70 mb-10 leading-relaxed max-w-lg fade-in-up" style={{ animationDelay: '0.15s' }}>
-              {hero.subtitle || "17 professionally managed cottages, minutes from the beach. Book direct and save 10-15% vs Airbnb — no platform fees."}
+              {hero.subtitle || "17 professionally managed cottages, minutes from the beach. Book direct with our local team."}
             </p>
             {/* Quick search — check availability across all units */}
             <HeroSearch propertyCount={properties.length} />
@@ -197,9 +200,9 @@ const Home = ({ properties, reviews, reviewCount, avgRating, hero }: Props) => {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
           {[
             {
-              label: "Save",
-              value: "10-15%",
-              desc: "No Airbnb or VRBO fees. Best price guaranteed when you book directly with us.",
+              label: "Upfront",
+              value: "Pricing",
+              desc: "Live prices with cleaning and taxes shown before you pay. No booking platform in the middle.",
             },
             {
               label: "Direct",
@@ -310,9 +313,26 @@ const Home = ({ properties, reviews, reviewCount, avgRating, hero }: Props) => {
   );
 };
 
-export default Home;
+// Stay with Precision gets its own home page (one card per property group).
+const HomePage = (props: Props | { mode: "precision"; groups: HomeGroup[] }) =>
+  "mode" in props ? <PrecisionHome groups={props.groups} /> : <Home {...props} />;
+
+export default HomePage;
 
 export const getServerSideProps = async () => {
+  if (SITE.id === "precision") {
+    const grouped = await getGroupedProperties();
+    const groups: HomeGroup[] = PROPERTY_GROUPS
+      .map((g) => {
+        const units = grouped.filter((p) => p.group === g.id);
+        const firstImage = units.map((u) => u.images?.[0]).find((img) => typeof img === "string");
+        return { id: g.id, label: g.label, site: g.site, count: units.length, image: (firstImage as string) ?? null };
+      })
+      .filter((g) => g.count > 0)
+      .sort((a, b) => Number(a.site !== SITE.id) - Number(b.site !== SITE.id));
+    return { props: { mode: "precision", groups } };
+  }
+
   const { prisma } = await import("../lib/db");
   const [properties, reviews, stats, heroRaw] = await Promise.all([
     getPropertiesWithOverrides("Pensacola"),

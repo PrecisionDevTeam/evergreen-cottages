@@ -5,6 +5,7 @@ import { useState, useEffect } from "react";
 import Head from "next/head";
 import CookieConsent from "./CookieConsent";
 import ExitIntent from "./ExitIntent";
+import { SITE, SITES } from "../lib/site";
 
 type Props = {
   children: React.ReactNode;
@@ -15,14 +16,8 @@ type Props = {
   hideExitIntent?: boolean;
 };
 
-const navLinks = [
-  { href: "/properties", label: "Properties" },
-  { href: "/services", label: "Services" },
-  { href: "/shop", label: "Shop" },
-  { href: "/about", label: "About" },
-  { href: "/faq", label: "FAQ" },
-  { href: "/contact", label: "Contact" },
-];
+const navLinks = SITE.navLinks;
+const isEvergreen = SITE.id === "evergreen";
 
 export default function Layout({ children, title, description, dark, schema, hideExitIntent }: Props) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -40,9 +35,7 @@ export default function Layout({ children, title, description, dark, schema, hid
     setMobileMenuOpen(false);
   }, [router.pathname]);
 
-  const pageTitle = title
-    ? `${title} — Evergreen Cottages`
-    : "Evergreen Cottages — Vacation Rentals in Pensacola, FL";
+  const pageTitle = title ? `${title} — ${SITE.name}` : SITE.defaultTitle;
 
   return (
     <div className="min-h-screen flex flex-col grain">
@@ -53,20 +46,20 @@ export default function Layout({ children, title, description, dark, schema, hid
         <meta property="og:title" content={pageTitle} />
         {description && <meta property="og:description" content={description} />}
         <meta property="og:type" content="website" />
-        <meta property="og:site_name" content="Evergreen Cottages" />
+        <meta property="og:site_name" content={SITE.name} />
         <meta property="og:locale" content="en_US" />
-        <meta property="og:image" content="https://www.evergreencottagespensacola.com/og-image.png" />
+        <meta property="og:image" content={`${SITE.origin}/og-image.png`} />
         <meta name="twitter:card" content="summary_large_image" />
         <meta name="twitter:title" content={pageTitle} />
         {description && <meta name="twitter:description" content={description} />}
-        <meta name="twitter:image" content="https://www.evergreencottagespensacola.com/og-image.png" />
+        <meta name="twitter:image" content={`${SITE.origin}/og-image.png`} />
         <meta name="theme-color" content="#1a3a4a" />
         <link rel="icon" type="image/png" href="/image.png" />
         <link rel="apple-touch-icon" href="/image.png" />
         {schema && (
           <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(schema).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026") }} />
         )}
-        <link rel="canonical" href={`https://www.evergreencottagespensacola.com${router.asPath.split("?")[0]}`} />
+        <link rel="canonical" href={`${SITE.origin}${router.asPath.split("?")[0]}`} />
       </Head>
 
       {/* Navigation */}
@@ -82,14 +75,20 @@ export default function Layout({ children, title, description, dark, schema, hid
         <div className="max-w-7xl mx-auto px-5 sm:px-8 lg:px-10">
           <div className="flex justify-between items-center h-18 py-4">
             <Link href="/" className="flex-shrink-0">
-              <Image
-                src="/image.png"
-                alt="Evergreen Cottages"
-                width={48}
-                height={48}
-                className="h-12 w-12 rounded-full object-cover border-2 border-sand-200"
-                priority
-              />
+              {isEvergreen ? (
+                <Image
+                  src="/image.png"
+                  alt={SITE.name}
+                  width={48}
+                  height={48}
+                  className="h-12 w-12 rounded-full object-cover border-2 border-sand-200"
+                  priority
+                />
+              ) : (
+                <span className={`text-xl font-serif ${scrolled || !dark ? "text-ocean-600" : "text-white"}`}>
+                  {SITE.name}
+                </span>
+              )}
             </Link>
 
             {/* Desktop nav */}
@@ -165,7 +164,7 @@ export default function Layout({ children, title, description, dark, schema, hid
                 href="/properties"
                 className="block bg-ocean-500 text-white px-4 py-3.5 rounded-xl text-center font-semibold mt-4"
               >
-                Book Direct &mdash; Save 10-15%
+                Book Direct with Our Team
               </Link>
             </div>
           </div>
@@ -195,8 +194,8 @@ export default function Layout({ children, title, description, dark, schema, hid
           {/* Top section — brand + CTA */}
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-6 pb-10 border-b border-white/10">
             <div>
-              <span className="text-xl font-serif text-white">Evergreen Cottages</span>
-              <p className="text-sm">17 vacation rentals in Pensacola, FL. Book direct and save.</p>
+              <span className="text-xl font-serif text-white">{SITE.name}</span>
+              <p className="text-sm">{SITE.tagline}</p>
             </div>
             <div className="flex flex-col sm:flex-row gap-3">
               <Link href="/properties" className="bg-white text-ocean-600 px-6 py-3 rounded-full font-semibold text-sm text-center hover:bg-sand-100 transition-all">
@@ -213,20 +212,37 @@ export default function Layout({ children, title, description, dark, schema, hid
             <div>
               <h4 className="text-white text-xs font-semibold uppercase tracking-widest mb-4">Explore</h4>
               <div className="flex flex-col space-y-2.5 text-sm">
-                <Link href="/properties" className="hover:text-white transition-colors">Properties</Link>
-                <Link href="/gallery" className="hover:text-white transition-colors">Gallery</Link>
-                <Link href="/guide" className="hover:text-white transition-colors">Area Guide</Link>
-                <Link href="/services" className="hover:text-white transition-colors">Services</Link>
-                <Link href="/gift-cards" className="hover:text-white transition-colors">Gift Cards</Link>
-                <Link href="/shop" className="hover:text-white transition-colors">Drinks & More</Link>
+                <Link href="/properties" className="hover:text-white transition-colors">{isEvergreen ? "Properties" : "All units"}</Link>
+                {isEvergreen && (
+                  <>
+                    <Link href="/gallery" className="hover:text-white transition-colors">Gallery</Link>
+                    <Link href="/guide" className="hover:text-white transition-colors">Area Guide</Link>
+                    <Link href="/services" className="hover:text-white transition-colors">Services</Link>
+                    <Link href="/gift-cards" className="hover:text-white transition-colors">Gift Cards</Link>
+                    <Link href="/shop" className="hover:text-white transition-colors">Drinks & More</Link>
+                  </>
+                )}
               </div>
             </div>
             <div>
-              <h4 className="text-white text-xs font-semibold uppercase tracking-widest mb-4">Help</h4>
+              <h4 className="text-white text-xs font-semibold uppercase tracking-widest mb-4">{isEvergreen ? "Help" : "Also from Precision"}</h4>
               <div className="flex flex-col space-y-2.5 text-sm">
-                <Link href="/faq" className="hover:text-white transition-colors">FAQ</Link>
-                <Link href="/about" className="hover:text-white transition-colors">About</Link>
-                <Link href="/contact" className="hover:text-white transition-colors">Contact</Link>
+                {isEvergreen ? (
+                  <>
+                    <Link href="/faq" className="hover:text-white transition-colors">FAQ</Link>
+                    <Link href="/about" className="hover:text-white transition-colors">About</Link>
+                    <Link href="/contact" className="hover:text-white transition-colors">Contact</Link>
+                    {SITES[SITE.sister.id].live && (
+                      <a href={SITE.sister.origin} className="hover:text-white transition-colors">More stays: {SITE.sister.name}</a>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <a href={SITE.sister.origin} className="hover:text-white transition-colors">{SITE.sister.name}</a>
+                    <p className="text-white/50 text-xs">{SITE.sister.blurb}</p>
+                    <Link href="/contact" className="hover:text-white transition-colors">Contact</Link>
+                  </>
+                )}
               </div>
             </div>
             <div>
@@ -242,18 +258,19 @@ export default function Layout({ children, title, description, dark, schema, hid
               </div>
             </div>
             <div>
-              <h4 className="text-white text-xs font-semibold uppercase tracking-widest mb-4">Location</h4>
+              <h4 className="text-white text-xs font-semibold uppercase tracking-widest mb-4">{isEvergreen ? "Location" : "Locations"}</h4>
               <p className="text-sm leading-relaxed">
-                3801 Mobile Highway<br />
-                Pensacola, FL 32505
+                {SITE.locationLines.map((line) => (
+                  <span key={line} className="block">{line}</span>
+                ))}
               </p>
-              <p className="text-white/50 text-xs mt-2">Minutes from the beach</p>
+              {isEvergreen && <p className="text-white/50 text-xs mt-2">Minutes from the beach</p>}
             </div>
           </div>
 
           {/* Bottom bar */}
           <div className="border-t border-white/10 pt-6 flex flex-col sm:flex-row justify-between items-center text-xs gap-2">
-            <span>&copy; {new Date().getFullYear()} Evergreen Cottages</span>
+            <span>&copy; {new Date().getFullYear()} {SITE.name}</span>
             <div className="flex gap-4">
               <Link href="/privacy" className="hover:text-white transition-colors">Privacy Policy</Link>
               <Link href="/terms" className="hover:text-white transition-colors">Terms of Service</Link>
@@ -264,7 +281,7 @@ export default function Layout({ children, title, description, dark, schema, hid
       </footer>
 
       <CookieConsent />
-      {!hideExitIntent && <ExitIntent />}
+      {!hideExitIntent && isEvergreen && <ExitIntent />}
     </div>
   );
 }

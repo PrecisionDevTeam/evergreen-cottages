@@ -1,4 +1,10 @@
 import { PrismaClient } from "@prisma/client";
+import { getGroup, groupForProperty, parseHiddenGroups, PropertyGroupId } from "./property-groups";
+import type { SiteId } from "./site";
+import { addDays, daysBetween, getCalendar as getHospitableCalendar, isHospitableConfigured } from "./hospitable";
+import { getHospitableUnit } from "./hospitable-properties";
+import { photosForProperty } from "./property-photos";
+import { DIRECT_MIN_NIGHTS } from "./direct-booking";
 
 const globalForPrisma = globalThis as unknown as { prisma: PrismaClient };
 
@@ -266,7 +272,7 @@ export async function getStayByToken(token: string) {
 
 // ── Website content (admin-editable) ────────────────────────────────────
 
-type WebsiteContentKey = "homepage_hero" | "homepage_featured" | "homepage_stats" | "services" | "faq";
+type WebsiteContentKey = "homepage_hero" | "homepage_featured" | "homepage_stats" | "services" | "faq" | "property_groups";
 
 export async function getWebsiteContent(key: WebsiteContentKey) {
   const row = await prisma.websiteContent.findUnique({
@@ -317,6 +323,27 @@ export async function getFromPriceMap(
   return map;
 }
 
+// Hospitable "from" price: lowest bookable nightly rate in the next 30 days
+// (else the lowest priced night). undefined when the unit isn't mapped, the
+// token isn't set, or Hospitable can't be reached — callers fall back to the
+// frozen Hostaway calendar above.
+async function getHospitableFromPrice(sitePropertyId: number): Promise<number | undefined> {
+  const unit = getHospitableUnit(sitePropertyId);
+  if (!unit || !isHospitableConfigured()) return undefined;
+  try {
+    const start = new Date().toISOString().slice(0, 10);
+    const nights = await getHospitableCalendar(unit.hospitablePropertyId, start, addDays(start, 30), { timeoutMs: 4000 });
+    const priced = nights.filter((n) => n.priceCents !== null);
+    const bookable = priced.filter((n) => n.available);
+    const pool = bookable.length > 0 ? bookable : priced;
+    if (pool.length === 0) return undefined;
+    return Math.round(Math.min(...pool.map((n) => n.priceCents as number)) / 100);
+  } catch (err) {
+    console.warn("HOSPITABLE_FROM_PRICE_FAILED:", unit.label, err instanceof Error ? err.message : err);
+    return undefined;
+  }
+}
+
 // A manual website price wins only when it's a real number (> 0). A 0 used to
 // slip through `??` and show the $65 fallback on the card.
 function resolveDisplayPrice(
@@ -344,18 +371,20 @@ export async function getPropertiesWithOverrides(city?: string) {
       .filter((id): id is string => Boolean(id))
   );
 
-  return properties
-    .filter((p) => {
-      // Filter out hidden properties
-      const override = p.websiteOverride;
-      if (override && override.visible_on_website === false) return false;
-      return true;
-    })
-    .map((p) => {
+  const visible = properties.filter((p) => {
+    // Filter out hidden properties
+    const override = p.websiteOverride;
+    if (override && override.visible_on_website === false) return false;
+    return true;
+  });
+  const hospitableFrom = await Promise.all(visible.map((p) => getHospitableFromPrice(p.id)));
+
+  const mapped = visible
+    .map((p, index) => {
       const o = p.websiteOverride;
       const price = resolveDisplayPrice(
         o?.website_base_price,
-        p.hostaway_property_id ? fromPrices[p.hostaway_property_id] : undefined,
+        hospitableFrom[index] ?? (p.hostaway_property_id ? fromPrices[p.hostaway_property_id] : undefined),
         p.base_price
       );
       return {
@@ -377,6 +406,40 @@ export async function getPropertiesWithOverrides(city?: string) {
         amenityList: p.amenities ? p.amenities.split(", ").filter(Boolean) : [],
       };
     });
+
+  // Photos: Hostaway's S3 links are dead; mapped units use Hospitable's photos.
+  const photos = await Promise.all(mapped.map((p) => photosForProperty(p.id, p.images as string[])));
+  return mapped.map((p, index) => ({ ...p, images: photos[index] }));
+}
+
+// ── Property groups (both sites) ────────────────────────────────────────
+// Hidden groups come from the website_content row `property_groups`
+// ({"hidden_groups": [...]}) plus the HIDDEN_PROPERTY_GROUPS env var.
+
+export async function getHiddenGroups(): Promise<Set<PropertyGroupId>> {
+  const hidden = parseHiddenGroups(process.env.HIDDEN_PROPERTY_GROUPS || "");
+  try {
+    const setting = await getWebsiteContent("property_groups");
+    const fromDb = setting && typeof setting === "object" && !Array.isArray(setting)
+      ? (setting as Record<string, unknown>).hidden_groups
+      : undefined;
+    parseHiddenGroups(fromDb).forEach((g) => hidden.add(g));
+  } catch {
+    // No row (or table) yet: env setting only.
+  }
+  return hidden;
+}
+
+/**
+ * Every visible unit with its group, minus hidden groups. Pass `site` to keep
+ * only the groups that site's unit pages serve; omit it for the All units page.
+ */
+export async function getGroupedProperties(options: { site?: SiteId } = {}) {
+  const [properties, hidden] = await Promise.all([getPropertiesWithOverrides(), getHiddenGroups()]);
+  return properties
+    .map((p) => ({ ...p, group: groupForProperty(p) }))
+    .filter((p) => !hidden.has(p.group))
+    .filter((p) => !options.site || getGroup(p.group).site === options.site);
 }
 
 // ── Availability search across all units ────────────────────────────────
@@ -400,6 +463,37 @@ export type AvailabilityResult = {
 };
 
 const CLEANING_FEE = 65;
+
+// Live Hospitable availability for one stay (Hospitable calendar dates are the
+// night that starts that day: nights checkIn … checkOut−1). undefined when the
+// unit isn't mapped or Hospitable can't be reached (use the Hostaway data then).
+async function getHospitableStay(
+  sitePropertyId: number,
+  checkIn: string,
+  checkOut: string
+): Promise<{ available: boolean; subtotal: number } | undefined> {
+  const unit = getHospitableUnit(sitePropertyId);
+  if (!unit || !isHospitableConfigured()) return undefined;
+  try {
+    const nights = daysBetween(checkIn, checkOut);
+    const calendar = await getHospitableCalendar(unit.hospitablePropertyId, checkIn, checkOut, { timeoutMs: 6000 });
+    const byDate = new Map(calendar.map((n) => [n.date, n]));
+    let available = true;
+    let subtotalCents = 0;
+    for (let i = 0; i < nights; i++) {
+      const night = byDate.get(addDays(checkIn, i));
+      if (!night || !night.available || night.priceCents === null) available = false;
+      subtotalCents += night?.priceCents ?? 0;
+    }
+    const arrival = byDate.get(checkIn);
+    if (!arrival || arrival.closedForCheckin || byDate.get(checkOut)?.closedForCheckout) available = false;
+    if (nights < Math.max(DIRECT_MIN_NIGHTS, arrival?.minStay || 0)) available = false;
+    return { available, subtotal: Math.round(subtotalCents / 100) };
+  } catch (err) {
+    console.warn("HOSPITABLE_SEARCH_FAILED:", unit.label, err instanceof Error ? err.message : err);
+    return undefined;
+  }
+}
 
 export async function searchAvailability(
   checkIn: string,
@@ -466,17 +560,24 @@ export async function searchAvailability(
     windowKeys.push(d.toISOString().split("T")[0]);
   }
 
+  const eligible = properties.filter((p) => (p.person_capacity || 2) >= minGuests);
+  const live = await Promise.all(eligible.map((p) => getHospitableStay(p.id, checkIn, checkOut)));
+
   const results: AvailabilityResult[] = [];
-  for (const p of properties) {
-    if ((p.person_capacity || 2) < minGuests) continue;
+  eligible.forEach((p, index) => {
+    const hospitable = live[index];
     const entry = p.hostaway_property_id
       ? byListing.get(p.hostaway_property_id)
       : undefined;
-    const available = !(entry?.blocked ?? false);
+    const available = hospitable ? hospitable.available : !(entry?.blocked ?? false);
     const fallback = p.base_price || 65;
     let subtotal = 0;
-    for (const key of windowKeys) {
-      subtotal += entry?.priceByKey[key] || fallback;
+    if (hospitable) {
+      subtotal = hospitable.subtotal;
+    } else {
+      for (const key of windowKeys) {
+        subtotal += entry?.priceByKey[key] || fallback;
+      }
     }
     results.push({
       id: p.id,
@@ -487,7 +588,7 @@ export async function searchAvailability(
       cleaning: CLEANING_FEE,
       total: subtotal + CLEANING_FEE,
     });
-  }
+  });
 
   return { nights, results };
 }
@@ -506,14 +607,22 @@ export async function getPropertyWithOverride(id: number) {
   if (property.websiteOverride?.visible_on_website === false) return null;
 
   const o = property.websiteOverride;
-  const fromPrices = property.hostaway_property_id
+  const hospitableFrom = await getHospitableFromPrice(property.id);
+  const fromPrices = hospitableFrom === undefined && property.hostaway_property_id
     ? await getFromPriceMap([property.hostaway_property_id])
     : {};
   const price = resolveDisplayPrice(
     o?.website_base_price,
-    property.hostaway_property_id ? fromPrices[property.hostaway_property_id] : undefined,
+    hospitableFrom ?? (property.hostaway_property_id ? fromPrices[property.hostaway_property_id] : undefined),
     property.base_price
   );
+  const storedImages: string[] = (() => {
+    const src = o?.website_images || property.listing_images;
+    if (!src) return [];
+    if (Array.isArray(src)) return src as string[];
+    try { return JSON.parse(src as string); } catch { return []; }
+  })();
+  const images = await photosForProperty(property.id, storedImages);
   return {
     ...property,
     name: o?.website_name || property.name,
@@ -523,12 +632,7 @@ export async function getPropertyWithOverride(id: number) {
     base_price: price,
     displayPrice: price,
     tags: o?.tags ?? [],
-    images: (() => {
-      const src = o?.website_images || property.listing_images;
-      if (!src) return [];
-      if (Array.isArray(src)) return src;
-      try { return JSON.parse(src as string); } catch { return []; }
-    })(),
+    images,
     amenityList: property.amenities
       ? property.amenities.split(", ").filter(Boolean)
       : [],

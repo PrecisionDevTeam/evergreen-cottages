@@ -1,5 +1,6 @@
 import { NextApiRequest, NextApiResponse } from "next";
 import { verifyOrigin, rateLimit } from "../../lib/api-security";
+import { ID_PHOTO_LABELS, isIdPhotoKind, isValidBookingRef, signIdReceipt } from "../../lib/id-receipts";
 
 export const config = {
   api: {
@@ -9,17 +10,31 @@ export const config = {
   },
 };
 
+/**
+ * Guest ID photos → data hub (stored on its volume, posted to Discord).
+ *
+ * Direct booking (before payment): { photo, kind: "id" | "selfie" | "card",
+ * bookingRef, guestName, guestEmail, propertyName } → { success, receipt }.
+ * The receipt is required by /api/checkout (see src/lib/id-receipts.ts).
+ *
+ * Older flow (after payment, success page): { photo, stripeSessionId, ... }.
+ */
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
   }
   if (!verifyOrigin(req, res)) return;
-  if (!rateLimit(req, res, 5)) return;
+  if (!rateLimit(req, res, 12)) return;
 
-  const { photo, guestName, guestEmail, propertyName, stripeSessionId } = req.body;
+  const { photo, guestName, guestEmail, propertyName, stripeSessionId, kind, bookingRef } = req.body || {};
 
   if (!photo) {
     return res.status(400).json({ error: "No photo provided" });
+  }
+
+  const directBooking = kind !== undefined || bookingRef !== undefined;
+  if (directBooking && (!isIdPhotoKind(kind) || !isValidBookingRef(bookingRef))) {
+    return res.status(400).json({ error: "Invalid upload" });
   }
 
   const dataHubUrl = process.env.DATA_HUB_URL || "https://hostaway-data-hub-production-ffd2.up.railway.app";
@@ -41,16 +56,28 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     if (photoBuffer.length > 10 * 1024 * 1024) {
       return res.status(400).json({ error: "Photo too large (max 10 MB)" });
     }
+    if (photoBuffer.length < 2048) {
+      return res.status(400).json({ error: "That photo looks empty. Please take it again." });
+    }
+
+    // Direct bookings need a signed receipt; refuse early if the site can't sign one.
+    const receipt = directBooking ? signIdReceipt(bookingRef, kind) : null;
+    if (directBooking && !receipt) {
+      console.error("ID_UPLOAD_NO_SIGNING_KEY: set ID_UPLOAD_SECRET or WEBHOOK_SECRET");
+      return res.status(503).json({ error: "Uploads are unavailable right now. Please call or text (510) 822-7060." });
+    }
 
     const blob = new Blob([photoBuffer], { type: contentType });
     const ext = contentType.split("/")[1] || "jpg";
+    const name = String(guestName || "").slice(0, 70);
 
     const formData = new FormData();
     formData.append("photo", blob, `id.${ext}`);
-    formData.append("guestName", String(guestName || "").slice(0, 100));
+    // The data hub files each upload under this key; one folder per photo.
+    formData.append("stripeSessionId", directBooking ? `${bookingRef}_${kind}` : String(stripeSessionId || "").slice(0, 100));
+    formData.append("guestName", directBooking ? `${name} (${ID_PHOTO_LABELS[kind as keyof typeof ID_PHOTO_LABELS]})`.slice(0, 100) : name);
     formData.append("guestEmail", String(guestEmail || "").slice(0, 100));
     formData.append("propertyName", String(propertyName || "").slice(0, 100));
-    formData.append("stripeSessionId", String(stripeSessionId || "").slice(0, 100));
 
     const response = await fetch(`${dataHubUrl}/id-verification/upload`, {
       method: "POST",
@@ -61,11 +88,12 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     });
 
     if (response.ok) {
-      return res.status(200).json({ success: true });
+      return res.status(200).json(directBooking ? { success: true, receipt } : { success: true });
     }
 
-    return res.status(500).json({ error: "Upload failed" });
+    console.error("ID_UPLOAD_FAILED:", response.status);
+    return res.status(502).json({ error: "Upload failed. Please try again." });
   } catch {
-    return res.status(502).json({ error: "Connection error" });
+    return res.status(502).json({ error: "Connection error. Please try again." });
   }
 }

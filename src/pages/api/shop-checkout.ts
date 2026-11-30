@@ -1,11 +1,10 @@
 import { NextApiRequest, NextApiResponse } from "next";
-import Stripe from "stripe";
 import { prisma } from "../../lib/db";
 import { verifyOrigin, rateLimit, safeString } from "../../lib/api-security";
 import { getItemById, SERVICE_FEE_CENTS, CATALOG } from "../../lib/shop-catalog";
-
-// @ts-ignore
-const stripe = new Stripe(process.env.STRIPE_API_KEY || "");
+import { getGroup, groupForProperty } from "../../lib/property-groups";
+import { SITE } from "../../lib/site";
+import { getStripe, type StripeAccountId } from "../../lib/stripe-accounts";
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== "POST") {
@@ -96,25 +95,19 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   const totalCents = subtotal + SERVICE_FEE_CENTS;
 
-  // Try to resolve guest email from current reservation
-  let resolvedEmail: string | undefined;
+  // No email pre-fill: this form is unauthenticated, so looking up the current
+  // guest's email by property name would show it to anyone who types that name
+  // (same rule as service-checkout.ts). Stripe Checkout asks for the email.
+  const resolvedEmail: string | undefined = undefined;
+  // Money goes to the account that owns the unit; otherwise this site's account.
+  let stripeAccount: StripeAccountId = SITE.stripeAccount;
   if (propertyName && propertyName.length >= 5) {
     try {
       const property = await prisma.property.findFirst({
         where: { name: { equals: propertyName, mode: "insensitive" } },
       });
       if (property) {
-        const reservation = await prisma.reservation.findFirst({
-          where: {
-            property_id: property.id,
-            status: { notIn: ["cancelled", "canceled", "declined", "inquiry"] },
-            check_in: { lte: new Date() },
-            check_out: { gte: new Date() },
-          },
-          include: { guest: true },
-          orderBy: { check_in: "desc" },
-        });
-        resolvedEmail = reservation?.guest?.primary_email || undefined;
+        stripeAccount = getGroup(groupForProperty(property)).stripeAccount;
       }
     } catch {
       // Non-blocking
@@ -126,7 +119,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       ? `Scheduled: ${scheduledTime}`
       : deliveryPref === "shipped" ? "Shipped" : "ASAP (under 2 hours)";
 
-    const session = await stripe.checkout.sessions.create({
+    const session = await getStripe(stripeAccount).checkout.sessions.create({
       payment_method_types: ["card"],
       mode: "payment",
       ...(resolvedEmail ? { customer_email: resolvedEmail } : {}),
@@ -147,8 +140,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         serviceFeeCents: String(SERVICE_FEE_CENTS),
         totalCents: String(totalCents),
       },
-      success_url: `${process.env.NEXT_PUBLIC_BASE_URL || "https://www.evergreencottagespensacola.com"}/booking/shop-success?session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${process.env.NEXT_PUBLIC_BASE_URL || "https://www.evergreencottagespensacola.com"}/shop`,
+      // Hardcoded per-site origins (never NEXT_PUBLIC_BASE_URL — it pointed at the Railway URL).
+      success_url: `${SITE.origin}/booking/shop-success?session_id={CHECKOUT_SESSION_ID}&acct=${stripeAccount}`,
+      cancel_url: `${SITE.origin}/shop`,
     });
 
     return res.status(200).json({ url: session.url });
